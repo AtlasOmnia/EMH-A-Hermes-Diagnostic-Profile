@@ -3,6 +3,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+pytest.importorskip(
+    "hermes_cli.profile_distribution",
+    reason="Hermes Agent source is required for distribution-loader integration tests",
+)
 from hermes_cli.profile_distribution import DistributionError, check_hermes_requires, read_manifest
 
 
