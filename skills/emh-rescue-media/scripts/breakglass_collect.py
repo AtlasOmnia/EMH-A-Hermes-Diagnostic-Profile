@@ -42,10 +42,10 @@ _HOST_TOKEN = re.compile(
     r"(?i)(?<![A-Za-z0-9_.-])(?P<host>(?:[A-Za-z0-9_-]+\.)+[A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-])"
 )
 _IPV4_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_.])(?P<address>(?:[0-9]{1,3}\.){3}[0-9]{1,3})(?![A-Za-z0-9_.])"
+    r"(?<![A-Za-z0-9_.])(?P<address>(?:[0-9]{1,3}\.){3}[0-9]{1,3})(?![A-Za-z0-9_])"
 )
 _IPV6_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9:.])(?P<address>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9:.])"
+    r"(?<![A-Za-z0-9:])(?P<address>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9:])"
 )
 _PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9:/\.\-\]])(?<!]/)(?<!]\\)(?P<path>(?:[A-Za-z]:[\\/]+|\\\\|//|~/|\$HOME[\\/]|%USERPROFILE%[\\/]|/|\.\.?[\\/]|[A-Za-z0-9_.-]+[\\/])[^\s<>'\"`,;\)\]}]+)"
@@ -194,12 +194,14 @@ def _local_host_identifiers():
 
 def _redact_ip_addresses(text):
     def redact_address(match):
-        address = match.group("address")
+        raw_address = match.group("address")
+        address = raw_address.rstrip(".")
+        trailing_punctuation = raw_address[len(address):]
         try:
             ipaddress.ip_address(address.split("%", 1)[0])
         except ValueError:
-            return address
-        return "[REDACTED_IP]"
+            return raw_address
+        return "[REDACTED_IP]" + trailing_punctuation
 
     text = _IPV6_TOKEN.sub(redact_address, text)
     return _IPV4_TOKEN.sub(redact_address, text)
@@ -237,8 +239,8 @@ def redact(value, private_identifiers=(), host_identifiers=()):
     )
     text = _EMAIL.sub("[REDACTED_IDENTIFIER]", text)
     text = _PATH_TOKEN.sub(lambda match: _summarize_path(match.group("path")), text)
-    text = _redact_ip_addresses(text)
     text = _HOST_TOKEN.sub(_redact_host_token, text)
+    text = _redact_ip_addresses(text)
     text = _redact_local_hostnames(text, host_identifiers)
     for identifier, marker in sorted(private_identifiers, key=lambda item: len(item[0]), reverse=True):
         if identifier and len(identifier) >= 3:

@@ -67,7 +67,7 @@ def test_breakglass_output_redacts_hosts_ips_and_profile_names(tmp_path):
         f"  printf '%s\\n' 'Hermes Agent v0.24.0 path {hermes_home}/profiles/{profile_name} secret-looking {canary_credential} "
         "host canary-host.local node canarybox.tailbff000.ts.net local CANARYHOST short CANARYNODE "
         "lan canary.lan home workstation.home internal build.internal tailscale edge.tailscale.net "
-        "addr 10.9.8.7 ipv6 2001:db8::5 fqdn rogue.example.invalid public github.com nousresearch.com raw.githubusercontent.com'\n"
+        "addr 10.9.8.7. ipv6 2001:db8::5. fqdn rogue.example.invalid public github.com nousresearch.com raw.githubusercontent.com'\n"
         "elif [ \"$1\" = \"profile\" ]; then\n"
         f"  printf '%s\\n' 'Profiles:' '{profile_name} CANARYNODE.LAN 10.9.8.7'\n"
         "fi\n",
