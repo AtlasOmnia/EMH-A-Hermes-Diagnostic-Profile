@@ -11,12 +11,13 @@ Usage:
 
 import argparse
 import datetime
-import hashlib
+import ipaddress
 import json
 import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -36,6 +37,16 @@ _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _PHONE = re.compile(r"(?<!\w)\+?[\d ()\-]{10,25}(?!\w)")
 _EMAIL = re.compile(r"(?i)(?<![\w@])([\w.+-]+@[\w.-]+\.[a-z]{2,})(?![\w@])")
 _URL_TOKEN = re.compile(r'''(?i)\bhttps?://[^\s<>'"`,;)}]+''')
+_PUBLIC_HOST_SUFFIXES = ("github.com", "nousresearch.com", "raw.githubusercontent.com")
+_HOST_TOKEN = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.-])(?P<host>(?:[A-Za-z0-9_-]+\.)+[A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-])"
+)
+_IPV4_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_.])(?P<address>(?:[0-9]{1,3}\.){3}[0-9]{1,3})(?![A-Za-z0-9_.])"
+)
+_IPV6_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9:.])(?P<address>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9:.])"
+)
 _PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9:/\.\-\]])(?<!]/)(?<!]\\)(?P<path>(?:[A-Za-z]:[\\/]+|\\\\|//|~/|\$HOME[\\/]|%USERPROFILE%[\\/]|/|\.\.?[\\/]|[A-Za-z0-9_.-]+[\\/])[^\s<>'\"`,;\)\]}]+)"
 )
@@ -162,7 +173,55 @@ def _is_official_url(url):
     )
 
 
-def redact(value, private_identifiers=()):
+def _local_host_identifiers():
+    identifiers = set()
+    for getter in (socket.gethostname, platform.node):
+        try:
+            hostname = getter()
+        except (OSError, RuntimeError):
+            continue
+        if not isinstance(hostname, str):
+            continue
+        hostname = hostname.strip().rstrip(".")
+        if not hostname:
+            continue
+        identifiers.add(hostname)
+        short_name = hostname.split(".", 1)[0]
+        if short_name:
+            identifiers.add(short_name)
+    return tuple(sorted(identifiers, key=lambda item: (-len(item), item.casefold())))
+
+
+def _redact_ip_addresses(text):
+    def redact_address(match):
+        address = match.group("address")
+        try:
+            ipaddress.ip_address(address.split("%", 1)[0])
+        except ValueError:
+            return address
+        return "[REDACTED_IP]"
+
+    text = _IPV6_TOKEN.sub(redact_address, text)
+    return _IPV4_TOKEN.sub(redact_address, text)
+
+
+def _redact_host_token(match):
+    host = match.group("host").casefold()
+    if any(host == suffix or host.endswith("." + suffix) for suffix in _PUBLIC_HOST_SUFFIXES):
+        return match.group(0)
+    return "[REDACTED_HOST]"
+
+
+def _redact_local_hostnames(text, identifiers):
+    for identifier in identifiers:
+        pattern = re.compile(
+            "(?i)(?<![A-Za-z0-9_-])" + re.escape(identifier) + "(?![A-Za-z0-9_-])"
+        )
+        text = pattern.sub("[REDACTED_HOST]", text)
+    return text
+
+
+def redact(value, private_identifiers=(), host_identifiers=()):
     """Redact secrets, local identifiers, private URLs, and paths in text."""
     text = "" if value is None else str(value)
     text = _URL_TOKEN.sub(lambda match: match.group(0) if _is_official_url(match.group(0)) else "[REDACTED_URL]", text)
@@ -178,6 +237,9 @@ def redact(value, private_identifiers=()):
     )
     text = _EMAIL.sub("[REDACTED_IDENTIFIER]", text)
     text = _PATH_TOKEN.sub(lambda match: _summarize_path(match.group("path")), text)
+    text = _redact_ip_addresses(text)
+    text = _HOST_TOKEN.sub(_redact_host_token, text)
+    text = _redact_local_hostnames(text, host_identifiers)
     for identifier, marker in sorted(private_identifiers, key=lambda item: len(item[0]), reverse=True):
         if identifier and len(identifier) >= 3:
             text = re.sub(re.escape(identifier), marker, text, flags=re.IGNORECASE)
@@ -263,19 +325,16 @@ def _profile_summary(output):
             if name and name.lower() not in {"name", "profile", "profiles", "no", "none"}:
                 names.add(name)
     ordered = sorted(names, key=str.casefold)
-    return {
-        "count": len(ordered),
-        "names": [hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:16] for name in ordered],
-    }, ordered
+    return {"count": len(ordered)}, ordered
 
 
-def _sanitize_tree(value, private_identifiers):
+def _sanitize_tree(value, private_identifiers, host_identifiers):
     if isinstance(value, str):
-        return redact(value, private_identifiers)
+        return redact(value, private_identifiers, host_identifiers)
     if isinstance(value, dict):
-        return {key: _sanitize_tree(item, private_identifiers) for key, item in value.items()}
+        return {key: _sanitize_tree(item, private_identifiers, host_identifiers) for key, item in value.items()}
     if isinstance(value, list):
-        return [_sanitize_tree(item, private_identifiers) for item in value]
+        return [_sanitize_tree(item, private_identifiers, host_identifiers) for item in value]
     return value
 
 
@@ -291,6 +350,7 @@ def main():
     user_name = os.path.basename(os.path.normpath(user_home))
     private_identifiers = [(name, "[REDACTED_PROFILE]") for name in profile_names]
     private_identifiers.append((user_name, "[REDACTED_IDENTIFIER]"))
+    host_identifiers = _local_host_identifiers()
     hermes_home = os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
 
     baseline = {
@@ -310,7 +370,7 @@ def main():
         },
     }
 
-    payload = json.dumps(_sanitize_tree(baseline, private_identifiers), indent=2)
+    payload = json.dumps(_sanitize_tree(baseline, private_identifiers, host_identifiers), indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as handle:
             handle.write(payload)
