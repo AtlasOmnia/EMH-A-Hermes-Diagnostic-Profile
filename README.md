@@ -10,7 +10,7 @@ For a plain-language introduction, see [docs/user-guide.md](docs/user-guide.md).
 
 Its purpose is to diagnose, triage, safely repair, verify, and document Hermes Agent failures across profiles, memory, Kanban, plugins, gateways, providers, skills, sessions, tools, CLI/TUI/Desktop, updates, rescue media, and supported environments.
 
-Distribution version: `0.2.17`.
+Distribution version: `0.3.0`.
 
 ## Start here
 
@@ -80,6 +80,19 @@ HERMES_HOME="$TEST_HERMES_HOME" hermes --profile emh chat -s emh-triage -q "Plea
 ```
 
 Start a session with `setup` to run the `emh-orientation` skill: it explains the optional nightly health cron and repo update-check, asks for your consent per integration, and registers chosen crons on your default profile.
+
+## emh check
+
+The standalone `emh_check.py` runner provides a bounded, machine-readable report. It is stdlib-only and does not require Hermes to import:
+
+```bash
+python3 skills/emh-triage/scripts/emh_check.py --json
+python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json
+```
+
+By default, checks are offline and non-mutating: no network, no temporary files, no native doctor commands, and no database opens. EMH reads `jobs.json` only to validate its structure and counts jobs; `state.db` and its WAL are inspected by file metadata only. Profile traversal is limited to the default target unless you explicitly select profiles.
+
+The opt-in `--native` mode runs Hermes doctor and cron doctor commands for each selected target. Those commands may make network calls and create a transient file; the output includes this disclosure. Native mode does not use `--fix` or `--live`.
 
 ## Optional scheduled checks: cost and data access
 

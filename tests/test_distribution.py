@@ -84,7 +84,7 @@ def test_manifest_has_required_metadata_and_owned_paths():
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
 
     assert manifest["name"] == "emh"
-    assert manifest["version"] == "0.2.17"
+    assert manifest["version"] == "0.3.0"
     assert manifest["author"] == "Jonathan Rivera"
     assert manifest["license"] == "MIT"
     assert manifest["hermes_requires"] == ">=0.14.0"
@@ -147,7 +147,7 @@ def test_installed_distribution_loader_validates_manifest_and_version_requiremen
 
     assert manifest is not None
     assert manifest.name == "emh"
-    assert manifest.version == "0.2.17"
+    assert manifest.version == "0.3.0"
     assert manifest.hermes_requires == ">=0.14.0"
     assert manifest.distribution_owned == [
         "SOUL.md",
@@ -295,8 +295,8 @@ def test_public_version_and_weekly_changelog_contract():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert manifest["version"] == "0.2.17"
-    assert "distribution version: `0.2.17`" in readme.lower()
+    assert manifest["version"] == "0.3.0"
+    assert "distribution version: `0.3.0`" in readme.lower()
     assert "newest entries are public release notes" in changelog.lower()
     assert "weekly" in changelog.lower()
     assert "unreleased" in changelog.lower()
@@ -343,7 +343,9 @@ def test_public_version_and_weekly_changelog_contract():
     assert "break-glass collector fields" in release_0217
     assert "Git-tracked files and non-ignored untracked files" in release_0217
     pending = changelog.split("## Unreleased", 1)[1].split("## 0.2.17", 1)[0]
-    assert "### Added" not in pending and "### Changed" not in pending
+    assert "## 0.3.0 — Unreleased (slice 1)" in pending
+    assert "offline-by-default checker" in pending
+    assert "approval-gated fixes present in `fix_plan`" in pending
 
 
 def test_all_portable_skills_have_public_contract_frontmatter_and_sections():
@@ -384,7 +386,7 @@ def test_readme_documents_exact_inventory_and_mixed_version_policy():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     lower = readme.lower()
 
-    assert "distribution version: `0.2.17`" in lower
+    assert "distribution version: `0.3.0`" in lower
     assert all(f"`{name}`" in readme for name in REQUIRED_SKILLS)
     assert "untouched v0.1 skills remain at `0.1.0`" in lower
     assert "sixteen v0.2 skills are `0.2.0`" in lower
