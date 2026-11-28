@@ -8,6 +8,13 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 - Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
 
+## 0.2.17 — 2026-11-28
+
+### Fixed
+
+- Security/privacy hotfix: sanitize break-glass collector fields, replacing private home paths, redacting profile identifiers and secret-looking tokens, hashing profile names, and capping subprocess output.
+- Security/privacy hotfix: scan Git-tracked files and non-ignored untracked files only, so ignored local artifacts cannot fail the public-safety inventory while new candidate files remain checked.
+
 ## 0.2.16 — 2026-11-23
 
 ### Changed

@@ -694,7 +694,46 @@ def test_scan_text_allows_harmless_prose_versions_hashes_and_official_urls():
     assert scan_text("harmless.md", text) == []
 
 
+def test_repo_inventory_excludes_gitignored_binary_but_scans_untracked_files(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Safety Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "safety@example.invalid"], check=True)
+    (root / ".gitignore").write_text("ignored-junk.bin\n", encoding="utf-8")
+    (root / "tracked.txt").write_text("safe tracked content\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", ".gitignore", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "fixture"], check=True)
+    (root / "ignored-junk.bin").write_bytes(b"\x00ignored binary\xff")
+    (root / "untracked-junk.bin").write_bytes(b"\x00untracked binary\xff")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", root)
+
+    paths = {path.relative_to(root).as_posix() for path in repo_files()}
+    findings = scan_repository()
+
+    assert "tracked.txt" in paths
+    assert "untracked-junk.bin" in paths
+    assert "ignored-junk.bin" not in paths
+    assert any("untracked-junk.bin" in finding for finding in findings), findings
+    assert all("ignored-junk.bin" not in finding for finding in findings), findings
+
+
 def repo_files():
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        completed = None
+    if completed is not None and completed.returncode == 0:
+        for raw_path in completed.stdout.split(b"\x00"):
+            if raw_path:
+                yield ROOT / os.fsdecode(raw_path)
+        return
+
     for directory, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(name for name in dirnames if name not in IGNORED_DIRS)
         for filename in sorted(filenames):
