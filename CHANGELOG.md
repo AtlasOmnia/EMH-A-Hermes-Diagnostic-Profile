@@ -15,6 +15,7 @@ These are the public weekly release notes for EMH. The newest entries are public
 - Resolve Hermes `.cmd` and `.bat` launchers and invoke the resolved path with explicit `cmd.exe` quoting in `emh check` and the break-glass collector.
 - Force Hermes subprocesses to use UTF-8 I/O via `PYTHONIOENCODING` and `PYTHONUTF8`, preventing Unicode profile tables from crashing on Windows code pages.
 - Make the break-glass collector tolerate empty subprocess output.
+- Report only Hermes-home filesystem usage numbers in break-glass disk info; redact file URIs and paths containing spaces.
 - Read Git index modes for public-safety file-mode checks and accept CRLF line endings in frontmatter checks.
 
 ### CI
