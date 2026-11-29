@@ -209,6 +209,8 @@ def _redact_ip_addresses(text):
 
 def _redact_host_token(match):
     host = match.group("host").casefold()
+    if host in {"state.db", "state.db-wal", "jobs.json", "skill.md"}:
+        return match.group(0)
     if any(host == suffix or host.endswith("." + suffix) for suffix in _PUBLIC_HOST_SUFFIXES):
         return match.group(0)
     return "[REDACTED_HOST]"
@@ -244,7 +246,11 @@ def redact(value, private_identifiers=(), host_identifiers=()):
     text = _redact_local_hostnames(text, host_identifiers)
     for identifier, marker in sorted(private_identifiers, key=lambda item: len(item[0]), reverse=True):
         if identifier and len(identifier) >= 3:
-            text = re.sub(re.escape(identifier), marker, text, flags=re.IGNORECASE)
+            if marker == "[REDACTED_PROFILE]":
+                pattern = re.compile(r"(?<![\w-])" + re.escape(identifier) + r"(?![\w-])", re.IGNORECASE)
+                text = pattern.sub(marker, text)
+            else:
+                text = re.sub(re.escape(identifier), marker, text, flags=re.IGNORECASE)
     return text
 
 
@@ -341,6 +347,19 @@ def _sanitize_tree(value, private_identifiers, host_identifiers):
 
 
 def main():
+    global redact, _local_host_identifiers
+    import importlib.util
+    shared_path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "emh-triage", "scripts", "emh_redact.py"
+    )
+    spec = importlib.util.spec_from_file_location("_emh_redact_shared", shared_path)
+    if spec is None or spec.loader is None:
+        raise ImportError("EMH shared redactor could not be loaded")
+    shared = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shared)
+    redact = shared.redact
+    _local_host_identifiers = shared.local_host_identifiers
+
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default=None, help="write baseline JSON to FILE")
     args = ap.parse_args()

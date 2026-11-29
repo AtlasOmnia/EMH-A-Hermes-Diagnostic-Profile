@@ -3,8 +3,13 @@ import re
 from pathlib import Path
 
 import yaml
-from rich.console import Console
+import pytest
 
+pytest.importorskip(
+    "hermes_cli.skin_engine",
+    reason="Hermes Agent source is required for skin-engine integration tests",
+)
+from rich.console import Console
 from hermes_cli.skin_engine import _build_skin_config, _load_skin_from_yaml
 
 

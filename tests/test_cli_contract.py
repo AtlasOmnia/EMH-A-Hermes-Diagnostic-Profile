@@ -1,0 +1,43 @@
+"""Keep command examples in public EMH docs tied to a committed Hermes CLI snapshot."""
+
+import copy
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).parents[1]
+SNAPSHOT = ROOT / "tests/fixtures/hermes-help/v0.23.5.json"
+HELP_SNAPSHOTTER = ROOT / "tools/snapshot_hermes_help.py"
+_SPEC = importlib.util.spec_from_file_location("emh_help_snapshotter", HELP_SNAPSHOTTER)
+assert _SPEC and _SPEC.loader
+_SNAPSHOTTER = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_SNAPSHOTTER)
+assert_contract = _SNAPSHOTTER.assert_contract
+collect_contract = _SNAPSHOTTER.collect_contract
+
+
+def test_documented_hermes_commands_and_flags_match_committed_snapshot():
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    references = collect_contract(ROOT)
+
+    assert snapshot["hermes_version"] == "0.23.5"
+    assert references["commands"]
+    assert references["flags"]
+    assert_contract(references, snapshot)
+
+
+def test_contract_rejects_a_renamed_profile_command_fixture():
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    renamed = copy.deepcopy(snapshot)
+    renamed["command_paths"] = [
+        path for path in renamed["command_paths"] if path != "profile list"
+    ] + ["profile roster"]
+    renamed["children"]["profile"] = [
+        child for child in renamed["children"]["profile"] if child != "list"
+    ] + ["roster"]
+
+    with pytest.raises(AssertionError, match="profile list"):
+        assert_contract(collect_contract(ROOT), renamed)

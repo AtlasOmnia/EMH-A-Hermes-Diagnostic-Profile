@@ -8,6 +8,18 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 - Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
 
+## 0.3.0 — Unreleased (slice 1)
+
+### Added
+
+- Added `emh_check.py`, a stdlib-only, offline-by-default checker with schema-versioned findings, bounded runtime capability discovery, explicit profile targeting, and redacted evidence.
+- Added cross-platform CI for Ubuntu, macOS, and Windows on Python 3.9 and 3.12.
+
+### Changed
+
+- `emh-triage` now runs `emh_check.py --json` first, treats unsupported/unknown results as unknown, and offers only approval-gated fixes present in `fix_plan`.
+- Advanced the distribution version to `0.3.0`; native mode remains an explicit opt-in that may make network calls and a transient write.
+
 ## 0.2.17 — 2026-11-28
 
 ### Fixed
