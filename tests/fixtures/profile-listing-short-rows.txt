@@ -1,0 +1,12 @@
+ Profile          Model                        Gateway      Alias        Distribution
+ ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────
+ ◆Default (default)  model                        running      —            —
+  Charlie Display (charlie)  model                        running      charlie      —
+  Delta Display (delta)  model                        running      —            —
+  alpha           —                            delete incomplete
+  bravo           —                            delete incomplete
+
+Deletion of profile 'alpha' did not finish: a synthetic directory still holds its files. Finish it with `hermes profile delete alpha`, or keep it with `hermes profile rename alpha <new-name>`.
+Deletion of profile 'bravo' did not finish: a synthetic directory still holds its files. Finish it with `hermes profile delete bravo`, or keep it with `hermes profile rename bravo <new-name>`.
+
+⚠ Profile 'alpha' shares its push credential with default: fixture warning.

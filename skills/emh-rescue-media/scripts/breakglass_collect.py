@@ -246,7 +246,11 @@ def redact(value, private_identifiers=(), host_identifiers=()):
     text = _redact_local_hostnames(text, host_identifiers)
     for identifier, marker in sorted(private_identifiers, key=lambda item: len(item[0]), reverse=True):
         if identifier and len(identifier) >= 3:
-            text = re.sub(re.escape(identifier), marker, text, flags=re.IGNORECASE)
+            if marker == "[REDACTED_PROFILE]":
+                pattern = re.compile(r"(?<![\w-])" + re.escape(identifier) + r"(?![\w-])", re.IGNORECASE)
+                text = pattern.sub(marker, text)
+            else:
+                text = re.sub(re.escape(identifier), marker, text, flags=re.IGNORECASE)
     return text
 
 

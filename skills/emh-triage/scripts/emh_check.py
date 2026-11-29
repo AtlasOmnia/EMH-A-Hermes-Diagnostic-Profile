@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -24,8 +23,9 @@ EMH_VERSION = "0.3.0"
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_MARKER = b"\n[OUTPUT TRUNCATED]"
 COMMAND_TIMEOUT_SECONDS = 15
-PROFILE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.IGNORECASE)
+PROFILE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PROFILE_IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 VERSION_PATTERN = re.compile(
     r"(?i)\b(?:Hermes(?:\s+Agent)?\s+)?v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"
 )
@@ -232,11 +232,8 @@ def _profile_names(root: Path, args: argparse.Namespace) -> List[str]:
 
 def _has_profile_identity(home: Path) -> bool:
     for name in PROFILE_IDENTITY_MARKERS:
-        try:
-            info = (home / name).lstat()
-        except OSError:
-            continue
-        if stat.S_ISREG(info.st_mode):
+        marker = home / name
+        if marker.is_file() or marker.is_symlink():
             return True
     return False
 
@@ -303,83 +300,178 @@ def _summary(findings: Sequence[Dict[str, object]]) -> Dict[str, Dict[str, int]]
     return {"counts": counts}
 
 
-def _list_profile_names(output: str) -> Tuple[set, int]:
-    """Read only profile labels and any explicitly orphaned alias rows from Hermes text."""
+def _list_profile_names(output: str) -> Tuple[set, int, List[str], List[str]]:
+    """Parse profile ids and status columns from Hermes profile-list output."""
     names = set()
     orphan_count = 0
+    incomplete = set()
+    shared_warnings = []
+    display_ids = {}
     header = None
-    for line in output.splitlines():
-        columns = re.split(r"\s{2,}", line.strip())
+    for raw_line in output.splitlines():
+        line = _ANSI_ESCAPE.sub("", raw_line).strip()
+        if not line or line.startswith("[OUTPUT TRUNCATED]"):
+            continue
+        if line.startswith("⚠"):
+            warning = re.match(
+                r"^⚠\s*Profile\s+['\"](?P<name>[^'\"]+)['\"]\s+shares its push credential with default\b",
+                line,
+                re.IGNORECASE,
+            )
+            if warning:
+                shared_warnings.append(warning.group("name"))
+            continue
+        deletion = re.match(
+            r"(?i)^Deletion of profile\s+['\"](?P<name>[^'\"]+)['\"]\s+did not finish\b",
+            line,
+        )
+        if deletion:
+            profile_name = deletion.group("name")
+            if PROFILE_ID_PATTERN.fullmatch(profile_name):
+                names.add(profile_name)
+                incomplete.add(profile_name)
+            continue
+
+        columns = re.split(r"\s{2,}", line)
         lowered = [column.strip().casefold() for column in columns]
-        if "profile" in lowered and "alias" in lowered:
-            header = lowered
+        if "profile" in lowered and "gateway" in lowered and "alias" in lowered:
+            header = {name: lowered.index(name) for name in ("profile", "gateway", "alias")}
             continue
-        if header is None or not columns:
+        if header is None or all(not column.strip("─- | ") for column in columns):
             continue
-        if all(not column.strip("─- ") for column in columns):
+        if header["profile"] >= len(columns):
             continue
-        profile_name = columns[0].strip().lstrip("◆* ").split()[0]
+
+        profile_cell = columns[header["profile"]].strip()
+        profile_cell = re.sub(r"^[^\w]+", "", profile_cell)
+        trailing_id = re.search(r"\(([A-Za-z0-9][A-Za-z0-9_-]{0,63})\)\s*$", profile_cell)
+        if trailing_id:
+            profile_name = trailing_id.group(1)
+            display_name = profile_cell[:trailing_id.start()].strip()
+            if display_name:
+                display_ids[display_name.casefold()] = profile_name
+        else:
+            profile_name = profile_cell.split()[0].strip("*:[]()") if profile_cell else ""
         if not PROFILE_ID_PATTERN.fullmatch(profile_name):
             continue
         names.add(profile_name)
-        if re.search(r"\borphan\s+alias\b", line, re.IGNORECASE):
+        gateway = (columns[header["gateway"]].strip().casefold()
+                   if header["gateway"] < len(columns) else "")
+        alias = (columns[header["alias"]].strip().casefold()
+                 if header["alias"] < len(columns) else "")
+        if re.search(r"\bdelete\s+incomplete\b", line, re.IGNORECASE):
+            incomplete.add(profile_name)
+        if (gateway == "orphan alias" or alias == "orphan alias"
+                or re.search(r"\borphan\s+alias\b", line, re.IGNORECASE)):
             orphan_count += 1
-    return names, orphan_count
+
+    shared = set()
+    for warning_name in shared_warnings:
+        resolved = display_ids.get(warning_name.casefold(), warning_name)
+        if PROFILE_ID_PATTERN.fullmatch(resolved):
+            shared.add(resolved)
+    return names, orphan_count, sorted(incomplete, key=str.casefold), sorted(shared, key=str.casefold)
 
 
-def _profile_directories(root: Path) -> Tuple[set, bool]:
-    names = {"default"}
+def _profile_directories(root: Path) -> Tuple[set, bool, int]:
+    names = {"default"} if root.is_dir() else set()
     profiles = root / "profiles"
     if profiles.is_symlink():
-        return names, False
+        return names, False, 0
+    ignored_directories = 0
     try:
         for entry in profiles.iterdir():
-            if (not entry.name.startswith(".") and PROFILE_ID_PATTERN.fullmatch(entry.name)
-                    and not entry.is_symlink() and entry.is_dir() and _has_profile_identity(entry)):
+            if entry.name.startswith(".") or not entry.is_dir():
+                continue
+            is_profile = (
+                entry.name != "default"
+                and bool(PROFILE_ID_PATTERN.fullmatch(entry.name))
+                and _has_profile_identity(entry)
+                and not (profiles / ".deleted" / entry.name).exists()
+            )
+            if is_profile:
                 names.add(entry.name)
+            else:
+                ignored_directories += 1
     except FileNotFoundError:
         pass
     except OSError:
-        return names, False
-    return names, True
+        return names, False, ignored_directories
+    return names, True, ignored_directories
 
 
 def _check_profile_inventory(root: Path, executable: Optional[Path],
                              capability: Tuple[str, Optional[str]],
-                             private_ids: Sequence[Tuple[str, str]], hosts: Sequence[str]) -> Dict[str, object]:
+                             private_ids: Sequence[Tuple[str, str]], hosts: Sequence[str],
+                             profile_ids: Dict[str, str], show_profile_names: bool) -> List[Dict[str, object]]:
     command = ("profile", "list")
     if capability[0] == "unsupported":
-        return _finding("profiles.inventory", None, "unsupported", "info", "Profile inventory",
-                        "Hermes profile list is unsupported; roster comparison was not run.",
-                        command, private_ids, hosts)
+        return [_finding("profiles.inventory", None, "unsupported", "info", "Profile inventory",
+                         "Hermes profile list is unsupported; roster comparison was not run.",
+                         command, private_ids, hosts)]
     if capability[0] != "pass" or executable is None:
-        return _finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
-                        "Hermes profile list help could not be verified; roster comparison was not run.",
-                        command, private_ids, hosts)
+        return [_finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
+                         "Hermes profile list help could not be verified; roster comparison was not run.",
+                         command, private_ids, hosts)]
     env = dict(os.environ)
     env["HERMES_HOME"] = str(root)
     result = run_bounded(executable, command, env=env)
     if result.timed_out or result.returncode != 0:
-        return _finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
-                        "Hermes profile list did not complete successfully.", command, private_ids, hosts)
-    reported, orphan_count = _list_profile_names(result.output)
+        return [_finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
+                         "Hermes profile list did not complete successfully.", command, private_ids, hosts)]
+    reported, orphan_count, incomplete_profiles, shared_profiles = _list_profile_names(result.output)
     if not reported:
-        return _finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
-                        "Hermes profile list returned no parseable profile roster.", command, private_ids, hosts)
-    local, complete = _profile_directories(root)
+        return [_finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
+                         "Hermes profile list returned no parseable profile roster.", command, private_ids, hosts)]
+    local, complete, ignored_directories = _profile_directories(root)
     if not complete:
-        return _finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
-                        "Filesystem profile directories could not be enumerated safely.",
-                        command, private_ids, hosts)
+        return [_finding("profiles.inventory", None, "unknown", "medium", "Profile inventory",
+                         "Filesystem profile directories could not be enumerated safely.",
+                         command, private_ids, hosts)]
     missing_from_hermes = len(local - reported)
     missing_on_disk = len(reported - local)
     status = "pass" if not (missing_from_hermes or missing_on_disk or orphan_count) else "fail"
     evidence = (
         "Filesystem profiles: {}; Hermes reported: {}; missing from Hermes: {}; "
-        "missing on disk: {}; orphan alias count: {}."
-    ).format(len(local), len(reported), missing_from_hermes, missing_on_disk, orphan_count)
-    return _finding("profiles.inventory", None, status, "info" if status == "pass" else "medium",
-                    "Profile inventory", evidence, command, private_ids, hosts)
+        "missing on disk: {}; orphan alias count: {}; non-profile directories ignored: {}."
+    ).format(len(local), len(reported), missing_from_hermes, missing_on_disk,
+             orphan_count, ignored_directories)
+    findings = [_finding("profiles.inventory", None, status, "info" if status == "pass" else "medium",
+                         "Profile inventory", evidence, command, private_ids, hosts)]
+
+    all_profile_ids = dict(profile_ids)
+    for profile_name in sorted(reported, key=str.casefold):
+        if profile_name not in all_profile_ids:
+            all_profile_ids[profile_name] = (
+                profile_name if show_profile_names else "profile-{}".format(len(all_profile_ids) + 1)
+            )
+
+    for profile_name in incomplete_profiles:
+        opaque_id = all_profile_ids.get(profile_name, profile_name if show_profile_names else "profile-unknown")
+        finding = _finding(
+            "profiles.delete_incomplete", opaque_id, "warn", "medium", "Profile deletion incomplete",
+            "Hermes reports an incomplete deletion for profile {}.".format(opaque_id),
+            ("profile", "delete", "<profile>"), private_ids, hosts,
+        )
+        finding["fix_plan"] = {
+            "summary": "Finish deletion with hermes profile delete, or keep the profile by renaming it with hermes profile rename.",
+            "commands": ["hermes profile delete <profile>", "hermes profile rename <profile> <new-name>"],
+            "requires_approval": True,
+            "reversible": False,
+        }
+        findings.append(finding)
+
+    if shared_profiles:
+        opaque_ids = [all_profile_ids.get(name, name if show_profile_names else "profile-unknown")
+                      for name in shared_profiles]
+        findings.append(_finding(
+            "profiles.shared_push_credential", None, "warn", "medium", "Shared push credential",
+            "Profiles sharing a push credential with default: {}; profile ids: {}. Never print credential tokens.".format(
+                len(opaque_ids), ", ".join(opaque_ids)
+            ),
+            command, private_ids, hosts,
+        ))
+    return findings
 
 
 def _is_readable_mode(info) -> bool:
@@ -552,7 +644,7 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 break
 
     version = None
-    if executable is not None and "hermes.executable" in selected:
+    if not args.no_hermes_exec and executable is not None and "hermes.executable" in selected:
         version_result = run_bounded(executable, ("--version",))
         if not version_result.timed_out and version_result.returncode == 0:
             version = _parse_version(version_result.output)
@@ -568,7 +660,7 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     help_cache: Dict[Tuple[str, ...], CommandResult] = {}
     root_help = None
     attempted_capabilities = []
-    if executable is not None and required_capabilities:
+    if not args.no_hermes_exec and executable is not None and required_capabilities:
         root_help_result = run_bounded(executable, ("--help",))
         if root_help_result.returncode == 0 and not root_help_result.timed_out:
             help_cache[("--help",)] = root_help_result
@@ -576,7 +668,9 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
         attempted_capabilities = list(required_capabilities)
 
     capability_results = {}
-    if root_help is not None and executable is not None:
+    if args.no_hermes_exec:
+        capability_results = {path: ("unknown", None) for path in required_capabilities}
+    elif root_help is not None and executable is not None:
         for path in required_capabilities:
             capability_results[path] = _capability(executable, path, help_cache, root_help)
     elif required_capabilities:
@@ -587,7 +681,9 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     findings = []
 
     if "hermes.executable" in selected:
-        if executable is None:
+        if args.no_hermes_exec:
+            status, severity, evidence = "unknown", "medium", "Version not checked: --no-hermes-exec skipped Hermes CLI execution."
+        elif executable is None:
             status, severity, evidence = "fail", "high", "Hermes executable was not found."
         elif version is not None:
             status, severity, evidence = "pass", "info", "Hermes executable found; version parsed."
@@ -599,7 +695,10 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     if "hermes.capabilities" in selected:
         missing = [path for path, result in capability_results.items() if result[0] == "unsupported"]
         uncertain = [path for path, result in capability_results.items() if result[0] == "unknown"]
-        if missing:
+        if args.no_hermes_exec:
+            status, severity = "unknown", "medium"
+            evidence = "Unknown: --no-hermes-exec skipped Hermes capability help discovery."
+        elif missing:
             status, severity = "unsupported", "info"
             evidence = "Unsupported command paths: " + ", ".join(missing) + "."
         elif uncertain:
@@ -613,17 +712,22 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
 
     if "profiles.inventory" in selected:
         if not args.all_profiles:
-            inventory = _finding(
+            findings.append(_finding(
                 "profiles.inventory", None, "unknown", "info", "Profile inventory",
                 "Not evaluated: full profile roster requires explicit --all-profiles.",
                 ("profile", "list"), private_ids, hosts,
-            )
+            ))
+        elif args.no_hermes_exec:
+            findings.append(_finding(
+                "profiles.inventory", None, "unknown", "medium", "Profile inventory",
+                "Not evaluated: --no-hermes-exec skipped Hermes profile-list discovery.",
+                ("profile", "list"), private_ids, hosts,
+            ))
         else:
-            inventory = _check_profile_inventory(
+            findings.extend(_check_profile_inventory(
                 root, executable, capability_results.get("profile list", ("unknown", None)),
-                private_ids, hosts,
-            )
-        findings.append(inventory)
+                private_ids, hosts, profile_ids, args.show_profile_names,
+            ))
 
     for name in names:
         profile_id = profile_ids[name]
@@ -640,6 +744,12 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 capability = capability_results.get(native_path, ("unknown", None))
                 native_id = "native." + native_path.replace(" ", ".")
                 command = tuple(native_path.split())
+                if args.no_hermes_exec:
+                    findings.append(_finding(native_id, profile_id, "unknown", "medium",
+                                             "Native " + native_path,
+                                             "Not run: --no-hermes-exec skipped Hermes CLI execution.",
+                                             command, private_ids, hosts, "native:" + native_path))
+                    continue
                 if capability[0] == "unsupported":
                     findings.append(_finding(native_id, profile_id, "unsupported", "info",
                                              "Native " + native_path,
@@ -673,7 +783,7 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             "capabilities_probed": sorted(attempted_capabilities),
         },
         "targets": identifiers,
-        "mode": {"native": bool(args.native), "network": bool(args.native)},
+        "mode": {"native": bool(args.native and not args.no_hermes_exec), "network": bool(args.native and not args.no_hermes_exec)},
         "findings": findings,
         "summary": _summary(findings),
     }
@@ -706,6 +816,8 @@ def _parser() -> argparse.ArgumentParser:
     selection.add_argument("--profile", action="append", metavar="NAME", help="check one named profile (repeatable)")
     selection.add_argument("--all-profiles", action="store_true", help="explicitly check the complete profile inventory")
     parser.add_argument("--native", action="store_true", help="opt in to native Hermes doctor commands")
+    parser.add_argument("--no-hermes-exec", action="store_true",
+                        help="skip all Hermes CLI subprocesses; run filesystem-only checks")
     parser.add_argument("--json", action="store_true", help="emit schema-versioned JSON findings")
     parser.add_argument("--checks", metavar="ID,...", help="comma-separated check IDs")
     parser.add_argument("--hermes", metavar="PATH", help="use this Hermes executable")
@@ -726,7 +838,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "emh_version": EMH_VERSION,
                 "hermes": {"path_redacted": None, "version": None, "capabilities_probed": []},
                 "targets": [],
-                "mode": {"native": bool(args.native), "network": bool(args.native)},
+                "mode": {"native": bool(args.native and not args.no_hermes_exec), "network": bool(args.native and not args.no_hermes_exec)},
                 "findings": [{
                     "id": "runner.error", "profile": None, "status": "unknown", "severity": "high",
                     "title": "Runner error", "evidence": "Runner stopped safely: " + type(exc).__name__,
@@ -740,7 +852,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     if args.json:
-        if args.native:
+        if args.native and not args.no_hermes_exec:
             print("Disclosure: --native runs hermes doctor and hermes cron doctor; these may make network calls and a transient write.", file=sys.stderr)
         print(json.dumps(report, indent=2))
     else:

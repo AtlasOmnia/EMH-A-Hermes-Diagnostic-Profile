@@ -102,7 +102,30 @@ def _build_profile_home(home, *, bad_jobs=False, dangling=False, unreadable=Fals
         (home / "state.db-wal").write_bytes(b"wal marker\n")
 
 
-def profile_listing(names, orphan_aliases=()):
+def profile_listing(names, orphan_aliases=(), *, real_format=False, incomplete_profiles=(),
+                    shared_push_profiles=(), warning_lines=(), deletion_prose_profiles=()):
+    if real_format:
+        rows = [
+            " Profile                     Model                         Gateway             Alias         Distribution",
+            " ──────────────────────────  ────────────────────────────  ──────────────────  ────────────  ────────────────────",
+        ]
+        display_names = {"default": "◆FRIDAY", "default-2": "FRIDAY-@"}
+        for name in names:
+            display = display_names.get(name, name)
+            gateway = "delete incomplete" if name in incomplete_profiles else "stopped"
+            profile_cell = display + " (" + name + ")"
+            rows.append(" " + f"{profile_cell:<16}" + "  " + f"{'—':<28}" + "  "
+                        + f"{gateway:<18}" + "  " + f"{'—':<12}" + "  —")
+        for alias in orphan_aliases:
+            rows.append(" " + f"{alias:<16}" + " " + f"{'—':<28}" + "  "
+                        + f"{'orphan alias':<18}" + "  " + f"{alias:<12}" + "  —")
+        rows.extend(warning_lines)
+        rows.extend("⚠ Profile '{}' shares its push credential with default".format(name)
+                    for name in shared_push_profiles)
+        rows.extend("Deletion of profile '{}' did not finish; run hermes profile delete to finish.".format(name)
+                    for name in deletion_prose_profiles)
+        return "\n".join(rows) + "\n"
+
     rows = [
         " Profile           Model                        Gateway      Alias        Distribution",
         " ───────────────   ───────────────────────────  ───────────  ───────────  ────────────────────",
@@ -115,13 +138,19 @@ def profile_listing(names, orphan_aliases=()):
 
 
 def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases=(), renamed=False,
-                      version_output=None, calls_path=None, sleep_seconds=0):
+                      version_output=None, calls_path=None, all_calls_path=None, sleep_seconds=0,
+                      real_profile_listing=False, incomplete_profiles=(), shared_push_profiles=(),
+                      warning_lines=(), profile_listing_text=None):
     """Create a fake Hermes executable; use a .cmd trampoline on Windows."""
     bin_dir = Path(bin_dir)
     bin_dir.mkdir(parents=True, exist_ok=True)
     version_output = version_output or "Hermes Agent v0.23.5"
     profile_help = PROFILE_HELP_RENAMED if renamed else PROFILE_HELP
-    listing = profile_listing(names, orphan_aliases)
+    listing = profile_listing_text if profile_listing_text is not None else profile_listing(
+        names, orphan_aliases, real_format=real_profile_listing,
+        incomplete_profiles=incomplete_profiles, shared_push_profiles=shared_push_profiles,
+        warning_lines=warning_lines,
+    )
     embedded = {
         "version": version_output,
         "root_help": ROOT_HELP,
@@ -130,12 +159,16 @@ def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases
         "leaf_help": LEAF_HELP,
         "listing": listing,
         "calls_path": str(calls_path) if calls_path else None,
+        "all_calls_path": str(all_calls_path) if all_calls_path else None,
         "sleep_seconds": sleep_seconds,
     }
     script = (
         "import json, sys, time\n"
         "DATA = " + repr(embedded) + "\n"
         "args = sys.argv[1:]\n"
+        "if DATA['all_calls_path']:\n"
+        "    with open(DATA['all_calls_path'], 'a', encoding='utf-8') as marker:\n"
+        "        marker.write(' '.join(args) + '\\n')\n"
         "if DATA['sleep_seconds'] and args == ['--version']:\n"
         "    time.sleep(DATA['sleep_seconds'])\n"
         "if args == ['--version']:\n"

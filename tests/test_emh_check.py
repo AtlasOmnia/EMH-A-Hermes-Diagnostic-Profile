@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "skills/emh-triage/scripts/emh_check.py"
 FACTORY = ROOT / "tests/fixtures/homes/factory.py"
+PROFILE_LISTING_FIXTURE = ROOT / "tests/fixtures/profile-listing-short-rows.txt"
 
 
 def load_factory():
@@ -71,6 +72,31 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
             "cron.store_readable", "state.db.presence"}.issubset(ids)
 
 
+def test_real_profile_inventory_uses_ids_and_ignores_strays_warnings_and_prose(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("default-2",))
+    stray = home / "profiles" / "stray-runtime-directory"
+    (stray / "cron").mkdir(parents=True)
+    (stray / "cron" / "jobs.json").write_text("{}\n", encoding="utf-8")
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin",
+        names=("default", "default-2"),
+        real_profile_listing=True,
+        warning_lines=("⚠ Optional profile metadata could not be read",),
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    inventory = next(item for item in report["findings"] if item["id"] == "profiles.inventory")
+    assert inventory["status"] == "pass"
+    assert "missing from Hermes: 0" in inventory["evidence"]
+    assert "missing on disk: 0" in inventory["evidence"]
+    assert "non-profile directories ignored: 1" in inventory["evidence"]
+    assert "FRIDAY" not in result.stdout
+    assert "Deletion of profile" not in result.stdout
+
+
 def test_profile_inventory_is_not_traversed_without_explicit_scope(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
@@ -86,6 +112,119 @@ def test_profile_inventory_is_not_traversed_without_explicit_scope(tmp_path):
     assert inventory["status"] == "unknown"
     assert "explicit --all-profiles" in inventory["evidence"]
     assert not marker.exists()
+
+
+def test_sanitized_real_short_rows_preserve_inventory_and_profile_findings(tmp_path):
+    factory = load_factory()
+    listing = PROFILE_LISTING_FIXTURE.read_text(encoding="utf-8")
+    assert "/Users/" not in listing
+    home = factory.build_home(
+        tmp_path / "home", profile_names=("alpha", "bravo", "charlie", "delta")
+    )
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin",
+        names=("default", "alpha", "bravo", "charlie", "delta"),
+        profile_listing_text=listing,
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    findings = report["findings"]
+    inventory = next(item for item in findings if item["id"] == "profiles.inventory")
+    assert inventory["status"] == "pass"
+    assert result.returncode == 0, result.stderr
+    assert "missing from Hermes: 0" in inventory["evidence"]
+    incomplete = [item for item in findings if item["id"] == "profiles.delete_incomplete"]
+    assert len(incomplete) == 2
+    assert {item["status"] for item in incomplete} == {"warn"}
+    shared = next(item for item in findings if item["id"] == "profiles.shared_push_credential")
+    assert shared["status"] == "warn"
+    assert "alpha" not in result.stdout
+    assert "bravo" not in result.stdout
+
+
+def test_deletion_prose_supplies_short_profile_names_and_incomplete_findings(tmp_path):
+    factory = load_factory()
+    lines = PROFILE_LISTING_FIXTURE.read_text(encoding="utf-8").splitlines()
+    listing = "\n".join(
+        line for line in lines if not line.strip().startswith(("alpha ", "bravo "))
+    ) + "\n"
+    home = factory.build_home(
+        tmp_path / "home", profile_names=("alpha", "bravo", "charlie", "delta")
+    )
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin",
+        names=("default", "alpha", "bravo", "charlie", "delta"),
+        profile_listing_text=listing,
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    findings = report["findings"]
+    inventory = next(item for item in findings if item["id"] == "profiles.inventory")
+    assert inventory["status"] == "pass"
+    incomplete = [item for item in findings if item["id"] == "profiles.delete_incomplete"]
+    assert len(incomplete) == 2
+    assert {item["status"] for item in incomplete} == {"warn"}
+
+
+def test_short_orphan_alias_row_is_counted_without_alias_column(tmp_path):
+    factory = load_factory()
+    listing = PROFILE_LISTING_FIXTURE.read_text(encoding="utf-8")
+    listing += "  ghost-alias    —                            orphan alias\n"
+    home = factory.build_home(
+        tmp_path / "home", profile_names=("alpha", "bravo", "charlie", "delta")
+    )
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin",
+        names=("default", "alpha", "bravo", "charlie", "delta"),
+        profile_listing_text=listing,
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    inventory = next(item for item in report["findings"] if item["id"] == "profiles.inventory")
+    assert inventory["status"] == "fail"
+    assert "orphan alias count: 1" in inventory["evidence"]
+    assert "ghost-alias" not in result.stdout
+
+
+def test_real_profile_rows_emit_delete_and_shared_credential_findings(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("default-2",))
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin",
+        names=("default", "default-2"),
+        real_profile_listing=True,
+        incomplete_profiles=("default-2",),
+        shared_push_profiles=("default-2",),
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    findings = report["findings"]
+    inventory = next(item for item in findings if item["id"] == "profiles.inventory")
+    assert inventory["status"] == "pass"
+    incomplete = [item for item in findings if item["id"] == "profiles.delete_incomplete"]
+    assert len(incomplete) == 1
+    assert incomplete[0]["status"] == "warn"
+    assert incomplete[0]["severity"] == "medium"
+    assert incomplete[0]["profile"] == "profile-2"
+    assert incomplete[0]["evidence"] == "Hermes reports an incomplete deletion for profile profile-2."
+    assert incomplete[0]["fix_plan"]["requires_approval"] is True
+    assert incomplete[0]["fix_plan"]["reversible"] is False
+    assert "hermes profile delete" in incomplete[0]["fix_plan"]["summary"]
+    assert "hermes profile rename" in incomplete[0]["fix_plan"]["summary"]
+    shared = next(item for item in findings if item["id"] == "profiles.shared_push_credential")
+    assert shared["status"] == "warn"
+    assert shared["severity"] == "medium"
+    assert "1" in shared["evidence"]
+    assert "profile-2" in shared["evidence"]
+    assert "default-2" not in result.stdout
 
 
 def test_profile_inventory_reports_an_orphan_alias_without_its_name(tmp_path):
@@ -239,6 +378,34 @@ def test_seeded_secrets_paths_hosts_and_identifiers_never_escape(tmp_path, view)
         assert canary.casefold() not in combined.casefold()
 
 
+def test_short_profile_names_are_redacted_only_as_whole_tokens():
+    import importlib.util
+
+    redactor_path = ROOT / "skills/emh-triage/scripts/emh_redact.py"
+    spec = importlib.util.spec_from_file_location("short_profile_redactor", redactor_path)
+    assert spec and spec.loader
+    redactor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redactor)
+
+    breakglass_path = ROOT / "skills/emh-rescue-media/scripts/breakglass_collect.py"
+    breakglass_spec = importlib.util.spec_from_file_location("short_profile_breakglass", breakglass_path)
+    assert breakglass_spec and breakglass_spec.loader
+    breakglass = importlib.util.module_from_spec(breakglass_spec)
+    breakglass_spec.loader.exec_module(breakglass)
+
+    names = ("rea", "uhs", "local", "default")
+    private_ids = [(name, "[REDACTED_PROFILE]") for name in names]
+    sentence = "Hermes version could not be read; it was already using the locale defaults."
+    assert redactor.redact(sentence, private_ids) == sentence
+    assert breakglass.redact(sentence, private_ids) == sentence
+
+    path = "/Users/canary/.hermes/profiles/rea/skills"
+    redacted_path = redactor.redact(path, private_ids)
+    assert "rea" not in redacted_path
+    assert "[REDACTED_PROFILE]" in redacted_path
+    assert breakglass.redact(path, private_ids) == redacted_path
+
+
 def test_runner_does_not_create_bytecode_when_environment_allows_it(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
@@ -271,6 +438,35 @@ def test_renamed_profile_list_is_unsupported_not_healthy(tmp_path):
     inventory = next(item for item in report["findings"] if item["id"] == "profiles.inventory")
     assert capabilities["status"] == "unsupported"
     assert inventory["status"] == "unsupported"
+
+
+def test_no_hermes_exec_skips_every_subprocess_and_keeps_filesystem_checks(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    calls = tmp_path / "hermes-invocations"
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin", names=("default", "northstar"), all_calls_path=calls
+    )
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--native", "--no-hermes-exec", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert not calls.exists()
+    assert report["hermes"]["version"] is None
+    assert report["hermes"]["capabilities_probed"] == []
+    assert report["mode"] == {"native": False, "network": False}
+    executable_finding = next(item for item in report["findings"] if item["id"] == "hermes.executable")
+    capabilities = next(item for item in report["findings"] if item["id"] == "hermes.capabilities")
+    inventory = next(item for item in report["findings"] if item["id"] == "profiles.inventory")
+    for finding in (executable_finding, capabilities, inventory):
+        assert finding["status"] == "unknown"
+        assert "--no-hermes-exec" in finding["evidence"]
+    native = [item for item in report["findings"] if item["provenance"]["source"].startswith("native:")]
+    assert native and {item["status"] for item in native} == {"unknown"}
+    assert all("--no-hermes-exec" in item["evidence"] for item in native)
+    assert {item["status"] for item in report["findings"]
+            if item["id"] in {"skills.links", "cron.store_readable", "state.db.presence"}} == {"pass"}
 
 
 def test_native_mode_discloses_side_effects_and_keeps_exit_zero_as_warning(tmp_path):

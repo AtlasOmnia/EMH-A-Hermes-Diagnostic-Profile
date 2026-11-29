@@ -1,7 +1,8 @@
 """Load the established redactor from the sibling break-glass collector.
 
 Both public scripts use this module, so the sanitizer has one implementation and
-continues to work when Hermes itself is not importable.
+continues to work when Hermes itself is not importable. Profile names are matched
+as whole tokens; profile path components remain redacted.
 """
 
 import importlib.util

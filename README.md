@@ -88,9 +88,12 @@ The standalone `emh_check.py` runner provides a bounded, machine-readable report
 ```bash
 python3 skills/emh-triage/scripts/emh_check.py --json
 python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json
+python3 skills/emh-triage/scripts/emh_check.py --all-profiles --no-hermes-exec --json
 ```
 
-By default, checks are offline and non-mutating: no network, no temporary files, no native doctor commands, and no database opens. EMH reads `jobs.json` only to validate its structure and counts jobs; `state.db` and its WAL are inspected by file metadata only. Profile traversal is limited to the default target unless you explicitly select profiles.
+EMH itself never writes; the Hermes CLI it invokes for version/help discovery maintains its own install lock file (`~/.hermes/installs/<id>/locks/install.lock`). The default run invokes the Hermes CLI for version and capability discovery, and `--all-profiles` also invokes `hermes profile list`; those Hermes-owned invocations may create/update that lock. Use `--no-hermes-exec` to skip every Hermes subprocess and run filesystem-only checks. In that mode, Hermes version, capability, and profile-inventory findings are `unknown` with the skip reason; local skills, cron-store, and state-file checks still run.
+
+EMH does not make network requests, create temporary files, invoke native doctor commands, or open the database during the default checks. It reads `jobs.json` only to validate its structure and count jobs; `state.db` and its WAL are inspected by file metadata only. Profile traversal is limited to the default target unless you explicitly select profiles.
 
 The opt-in `--native` mode runs Hermes doctor and cron doctor commands for each selected target. Those commands may make network calls and create a transient file; the output includes this disclosure. Native mode does not use `--fix` or `--live`.
 
