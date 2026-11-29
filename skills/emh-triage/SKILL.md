@@ -23,6 +23,8 @@ Use EMH as an evidence interpreter and router, not a second diagnostic engine. S
 
 Use for an unknown, mixed, or cross-profile Hermes failure; to explain `emh check` findings; to distinguish evidence from hypotheses; or to choose the safest native command or domain skill.
 
+**Setup / orientation:** when the operator starts with `setup`, follow the orientation steps in [the gateway domain notes](../emh-gateway/references/domain-notes.md) ("Profile-scoped cron, delivery and orientation"): explain the optional nightly check and repo update-check, ask consent per integration, and never register crons unprompted.
+
 Don't use for: changing configuration, installing/updating/removing anything, restarting services, sending messages, testing external endpoints, invoking live provider checks, publishing GitHub content, repairing databases, or accessing unrelated profile data. Route those requests to a specific approval-gated plan and stop before mutation or external contact.
 
 ## Evidence collection workflow
