@@ -98,6 +98,12 @@ def test_pathext_discovery_runs_hermes_without_an_explicit_path(tmp_path):
         "PYTHONPATH": str(guard),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    module = load_check()
+    direct = module.run_bounded(executable, ("--version",), env=env)
+    assert (direct.returncode, direct.output) == (0, "Hermes Agent v0.23.5"), (
+        f"returncode={direct.returncode}; output={direct.output!r}; "
+        f"command={module._command_argv(executable, ('--version',))!r}"
+    )
 
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--json"],
