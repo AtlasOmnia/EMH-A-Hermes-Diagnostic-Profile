@@ -50,6 +50,12 @@ hermes --profile emh chat
 python skills/emh-triage/scripts/emh_check.py --all-profiles
 ```
 
+To try the profile with its canonical one-shot greeting, run:
+
+```bash
+hermes --profile emh chat -q "Please state the nature of your Hermes emergency."
+```
+
 ## Reading the results
 
 | Status | Meaning |
@@ -88,7 +94,7 @@ EMH labels evidence as Observed, Reproduced, Confirmed in installed source, Offi
 
 ## Optional scheduled checks: cost and data access
 
-Separate from the free no-agent `emh-nightly` watch above, `setup` may offer two optional agent-based jobs on the default profile. Each needs separate consent. Every run is a billed model call on the configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4–5 weekly runs, approximately 34–35 billed calls per month. The monetary cost depends on the configured provider, model, and usage. The free no-agent watch is not part of those billed calls.
+Separate from the free no-agent `emh-nightly` watch above, `setup` may offer two optional agent-based jobs on the default profile. Each needs separate consent. Every run is a billed model call on the configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4-5 weekly runs, approximately 34-35 billed calls per month. The monetary cost depends on the configured provider, model, and usage. The free no-agent watch is not part of those billed calls.
 
 - **Agent-based nightly health review** — daily at 03:00 (`0 3 * * *`). It reads bounded `emh check --json` findings plus bounded excerpts or metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity or live check remains a separate opt-in action.
 - **Repo update-check** — Mondays at 04:00 (`0 4 * * 1`). It reads the installed distribution version, the recorded source's latest commit, and the `CHANGELOG` delta, then reports availability without applying updates.
