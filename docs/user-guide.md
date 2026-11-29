@@ -14,10 +14,10 @@ EMH starts with safe, read-only investigation. Before changing configuration, in
 
 ## What EMH does for you
 
-- **Diagnoses problems** — you describe the symptom, EMH runs safe read-only checks, labels its evidence, and tells you what's most likely wrong and what to check next.
-- **Watches your health** — optionally, a nightly 03:00 check sweeps your Hermes setup and tells you if anything needs attention (it never repairs anything itself).
-- **Learns from the community** — every week EMH reviews help threads from the Hermes community, verifies the fixes people share, and stores the good ones as evidence-labeled proposals. When you describe a problem later, EMH can use what the community learned.
-- **Stays honest** — every claim is labeled: *Observed*, *Confirmed in installed source*, *Hypothesis*, and so on. It tells you what it knows, what it's guessing, and what would prove it wrong.
+- **Checks** — Run `emh check --all-profiles` to check every profile and scan bounded logs for redacted problem patterns.
+- **Watches** — The optional no-agent nightly watch makes no model call, compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings.
+- **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
+- **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
 
 ## Install
 
@@ -41,14 +41,15 @@ Then just describe the problem like you'd describe symptoms:
 
 EMH will run read-only checks, give you a diagnosis with evidence labels, and propose a treatment. **Nothing is changed until you approve it.**
 
-**First time?** Type `setup` to run orientation. EMH will explain the optional nightly health check and update checking, and ask your permission before installing anything.
+**First time?** Type `setup` to review the optional agent-based nightly review and weekly update-check. Each is billed per run and needs separate consent; the free no-agent watch is installed separately.
 
-## The nightly health check (optional)
+## The free no-agent nightly watch (optional)
 
-- Runs daily at 03:00 on your **default profile** (where your notification channels live).
-- Checks: core health, stuck sessions, memory, storage, backups, and your scheduled jobs.
-- Reports either `All clear.` or a short `ATTENTION NEEDED` list.
-- It is **read-only** — it never restarts, prunes, or repairs anything.
+- Runs daily at 03:00 only after you install its scripts and create the cron job.
+- Makes no model call and compares the current findings with the previous snapshot.
+- Shows only new, worse, or resolved `warn`/`fail` findings, and stays silent when healthy or unchanged.
+- Writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+- `--deliver local` stores output in local cron output and sends no proactive notification. On macOS, keep the scripts on the internal disk; the gateway may not be able to read external volumes.
 
 ## Rescue media (optional)
 

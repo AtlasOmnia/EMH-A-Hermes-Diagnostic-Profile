@@ -28,6 +28,10 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 ## Unreleased
 
+### Changed
+
+- Rewrote the README for first-time users and updated the infographic to show the check, watch, learn, and rescue flows.
+
 ### Convention
 
 - Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
