@@ -302,7 +302,7 @@ def _consume_tail(
                     if last is None or timestamp > last:
                         state["last_timestamp"] = timestamp
                 if len(state["samples"]) < 2:
-                    sample = redact(line, private_ids, hosts)
+                    sample = line
                     sample = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", sample)
                     sample = sample[:240]
                     state["samples"].append(sample)
@@ -420,7 +420,7 @@ def scan_logs(
             "count": count,
             "first_timestamp": _timestamp_text(state["first_timestamp"]),
             "last_timestamp": _timestamp_text(state["last_timestamp"]),
-            "samples": list(state["samples"][:2]),
+            "samples": [redact(sample, private_ids, hosts)[:240] for sample in list(state["samples"][:2])],
         }
         results.append({
             "id": "logs.signature." + sig_id,

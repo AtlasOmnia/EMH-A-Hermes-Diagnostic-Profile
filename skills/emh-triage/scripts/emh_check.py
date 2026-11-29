@@ -1984,7 +1984,9 @@ def _check_log_signatures(homes, profile_ids, private_ids, hosts, hermes_version
         finding = dict(result)
         # Check/signature titles are EMH-owned labels; only evidence is dynamic.
         finding["title"] = str(finding.get("title", ""))
-        finding["evidence"] = _safe_text(finding.get("evidence", ""), private_ids, hosts)
+        # Scanner evidence is a JSON serialization of individually redacted sample strings; re-redacting
+        # the serialized form can rewrite escaped quotes/backslashes and corrupt that JSON.
+        finding["evidence"] = str(finding.get("evidence", ""))
         finding["provenance"] = {"source": "emh", "command": _command_display(command, private_ids, hosts)}
         findings.append(finding)
     return findings

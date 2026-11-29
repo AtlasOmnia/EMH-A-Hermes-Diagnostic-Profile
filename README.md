@@ -100,7 +100,7 @@ The separate log scanner reads bounded log tails offline and reports redacted si
 python skills/emh-triage/scripts/emh_logscan.py --all-profiles --json
 ```
 
-`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, changed, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, worsened, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
 
 To install the standalone no-agent job files from the repository root, preview the copy plan and then install into the explicit Hermes home:
 

@@ -12,6 +12,8 @@ These are the public weekly release notes for EMH. The newest entries are public
 - Preserve EMH-owned static check titles/labels and common filenames during host/profile redaction while continuing to redact dynamic evidence.
 - Make the standalone nightly install include its break-glass sanitizer and signature registry dependencies.
 - Add a safe, dry-run-capable installer that never creates cron jobs and prints the separate scheduling command.
+- Classify HTTP 403 `from origin` as a low-severity website-fetch finding, not provider authorization; exclude origin 401/429 denials from provider signatures.
+- Redact log sample strings before one JSON serialization and avoid re-redacting serialized evidence, preserving valid JSON for quoted, escaped, and Unicode log content.
 
 ## 0.4.0 — 2026-11-28
 

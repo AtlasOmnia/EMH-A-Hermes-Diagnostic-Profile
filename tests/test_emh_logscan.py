@@ -21,15 +21,19 @@ REGISTRY = ROOT / "skills/emh-triage/signatures/log_signatures.json"
 SIGNATURE_CASES = {
     "provider_auth_401": (
         "API call failed (attempt 1/3, not retryable) error_type=AuthenticationError summary=HTTP 401: invalid API key",
-        "2026-11-29 15:49:29,401 INFO ... registered dashboard-auth provider",
+        "HTTP 401 from origin: The target server denied access to this URL",
     ),
     "provider_forbidden_403": (
         "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
-        "2026-11-29 15:46:49,403 INFO ... tool chrome_dom_snapshot completed",
+        "HTTP 403 from origin: The target server denied access to this URL",
+    ),
+    "web_fetch_forbidden": (
+        "HTTP 403 from origin: The target server denied access to this URL",
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
     ),
     "provider_rate_limit_429": (
         "API call failed (attempt 1/3) error_type=RateLimitError summary=HTTP 429: rate limit exceeded",
-        "2026-11-29 16:20:13,429 INFO Plugin ... registered image_gen provider",
+        "HTTP 429 from origin: The target server rate-limited this fetch",
     ),
     "provider_quota_exhausted": ("insufficient_quota: provider quota exceeded", "provider quota available"),
     "model_not_found": ("The requested model was not found", "The requested model was found"),
@@ -155,6 +159,29 @@ def test_every_registry_regex_is_bounded_on_a_64k_adversarial_line():
         assert elapsed < 0.05, "{} took {:.3f}s".format(signature["id"], elapsed)
 
 
+def test_web_fetch_403_is_a_low_severity_website_finding(tmp_path):
+    signatures = signature_by_id()
+    website_signature = signatures["web_fetch_forbidden"]
+    assert website_signature["title"] == "Website blocked a fetch (HTTP 403)"
+    assert website_signature["severity"] == "low"
+    assert website_signature["fix_plan"] is None
+    assert "target site refused the request" in website_signature["explanation"].lower()
+    assert website_signature["source"] == "plugins/web/_common.py"
+
+    scanner = load_scanner()
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    (logs / "agent.log").write_text(
+        "HTTP 403 from origin: The target server denied access to this URL\\n", encoding="utf-8"
+    )
+    findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    website_finding = next(item for item in findings if item["id"] == "logs.signature.web_fetch_forbidden")
+    assert website_finding["severity"] == "low"
+    assert website_finding["title"] == "Website blocked a fetch (HTTP 403)"
+    assert website_finding["fix_plan"] is None
+
+
 def test_scanner_requires_http_error_context_and_skips_prefetch_timeouts(tmp_path):
     scanner = load_scanner()
     profile = tmp_path / "home"
@@ -164,6 +191,8 @@ def test_scanner_requires_http_error_context_and_skips_prefetch_timeouts(tmp_pat
     negatives = [
         "2026-11-29 15:49:29,401 INFO ... registered dashboard-auth provider",
         "2026-11-29 15:46:49,403 INFO ... tool chrome_dom_snapshot completed",
+        "HTTP 401 from origin: The target server requires authentication",
+        "HTTP 429 from origin: The target server rate-limited this fetch",
         "2026-11-29 16:20:13,429 INFO Plugin ... registered image_gen provider",
         "2026-11-29 16:20:14,430 INFO Plugin rate-limit configuration loaded",
         "Memory provider 'mnemosyne' prefetch timed out",
@@ -230,6 +259,24 @@ def test_scanner_counts_matches_and_redacts_bounded_samples(tmp_path):
     assert stats["files_scanned"] == 1
     assert stats["bytes_read"] <= 2 * 1024 * 1024
     assert stats["matched_signatures"]["provider_auth_401"] == 3
+
+
+def test_emh_check_preserves_json_valid_log_evidence_with_structured_samples(tmp_path):
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    sample = """{"type": "x", "path": "/Users/synthetic-owner/one", "python_repr": "{'type': 'value'}", "escaped": "bad\\escape", "unicode": "λ ☃"}"""
+    line = (
+        "2026-11-29T15:00:00Z API call failed (attempt 1/3, not retryable) "
+        "error_type=AuthenticationError summary=HTTP 401: invalid API key sample=" + sample
+    )
+    (logs / "agent.log").write_text(line + "\n", encoding="utf-8")
+    checker = load_module("emh_check_log_evidence_under_test", SCRIPT_DIR / "emh_check.py")
+
+    findings = checker._check_log_signatures([profile], ["profile-1"], [], [], None)
+
+    auth = next(item for item in findings if item["id"] == "logs.signature.provider_auth_401")
+    assert json.loads(auth["evidence"])["samples"]
 
 
 def test_scanner_reads_rotated_crlf_and_invalid_utf8_logs(tmp_path):

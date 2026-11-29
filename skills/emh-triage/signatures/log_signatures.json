@@ -4,7 +4,7 @@
     {
       "id": "provider_auth_401",
       "title": "Provider authentication rejected",
-      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}401\\b|\\b401\\s+(?:Unauthorized|Client Error)\\b|\\bAuthenticationError\\b|\\binvalid[ _-]?API[ _-]?key\\b)",
+      "regex": "^(?!.*\\bHTTP\\s+401\\s+from\\s+origin\\b).*?(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}401\\b|\\b401\\s+(?:Unauthorized|Client Error)\\b|\\bAuthenticationError\\b|\\binvalid[ _-]?API[ _-]?key\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "A provider rejected the configured credential or authentication context.",
@@ -15,7 +15,7 @@
     {
       "id": "provider_forbidden_403",
       "title": "Provider authorization denied",
-      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}403\\b|\\b403\\s+(?:Forbidden|Client Error)\\b|\\bPermissionDeniedError\\b)",
+      "regex": "^(?!.*\\bHTTP\\s+403\\s+from\\s+origin\\b).*?(?:\\bError code:\\s*403\\b|\\bPermissionDeniedError\\b|\\bAPI call failed.{0,180}\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}403\\b|\\bAPI call failed.{0,180}\\b403\\s+(?:Forbidden|Client Error)\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The provider understood the request but denied access to the account, resource, or workspace.",
@@ -24,9 +24,20 @@
       "source": "agent/api_error_summary.py"
     },
     {
+      "id": "web_fetch_forbidden",
+      "title": "Website blocked a fetch (HTTP 403)",
+      "regex": "\\bHTTP\\s+403\\s+from\\s+origin\\b",
+      "severity": "low",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The target site refused the request; this is not a Hermes or provider problem.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "plugins/web/_common.py"
+    },
+    {
       "id": "provider_rate_limit_429",
       "title": "Provider rate limited requests",
-      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}429\\b|\\b429\\s+(?:Too\\s+Many\\s+Requests|Client Error)\\b|\\bRateLimitError\\b|\\brate_limit_exceeded\\b|\\brate limit (?:exceeded|reached|hit)\\b)",
+      "regex": "^(?!.*\\bHTTP\\s+429\\s+from\\s+origin\\b).*?(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}429\\b|\\b429\\s+(?:Too\\s+Many\\s+Requests|Client Error)\\b|\\bRateLimitError\\b|\\brate_limit_exceeded\\b|\\brate limit (?:exceeded|reached|hit)\\b)",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The provider is throttling requests; the limit may be per model, credential, or time window.",

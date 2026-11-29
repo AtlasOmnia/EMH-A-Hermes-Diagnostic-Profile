@@ -47,7 +47,7 @@ For log signatures, run `python3 skills/emh-triage/scripts/emh_logscan.py --all-
 
 ### Optional script-only nightly summary
 
-`emh_nightly.py` reports only new, changed, or resolved `warn`/`fail` findings. It stays silent when checks are healthy or unchanged. It is the only EMH component that writes, and its only write is the snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+`emh_nightly.py` reports only new, worsened, or resolved `warn`/`fail` findings. It stays silent when checks are healthy or unchanged. It is the only EMH component that writes, and its only write is the snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
 
 For a no-agent schedule, place `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, and `emh_redact.py` in `<HERMES_HOME>/scripts/`, and `log_signatures.json` in `<HERMES_HOME>/signatures/log_signatures.json`. Keep these files on the internal disk on macOS, not an external volume, because the gateway may not be able to read external volumes. After checking `hermes cron create --help`, create the job with:
 
