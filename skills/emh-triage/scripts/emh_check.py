@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -35,9 +36,16 @@ CHECK_IDS = (
     "hermes.executable",
     "hermes.capabilities",
     "profiles.inventory",
+    "profiles.config_drift",
     "skills.links",
+    "skills.link_farm",
+    "gateway.external_volume_paths",
     "cron.store_readable",
+    "cron.job_health",
+    "mcp.servers",
+    "auth.expiry",
     "state.db.presence",
+    "state.db.wal",
 )
 BASE_CAPABILITIES = ("profile list",)
 NATIVE_CAPABILITIES = ("doctor", "cron doctor")
@@ -614,6 +622,847 @@ def _check_cron_store(home: Path, profile_id: str, private_ids: Sequence[Tuple[s
                     "jobs.json parsed; job count: {}.".format(len(jobs)), command, private_ids, hosts)
 
 
+def _strip_yaml_comment(text: str) -> str:
+    quote = ""
+    escaped = False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote == '"':
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index].rstrip()
+    return text.rstrip()
+
+
+def _yaml_inline_parts(text: str) -> List[str]:
+    parts, start, quote, escaped, depth = [], 0, "", False, 0
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote == '"':
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index].strip())
+            start = index + 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _yaml_scalar(raw: str):
+    value = _strip_yaml_comment(raw).strip()
+    if not value:
+        return None
+    if value[0] in "!&*|>":
+        raise ValueError("unsupported YAML scalar")
+    if value.startswith("[") and value.endswith("]"):
+        body = value[1:-1].strip()
+        return [] if not body else [_yaml_scalar(part) for part in _yaml_inline_parts(body)]
+    if value.startswith("{") and value.endswith("}"):
+        mapping = {}
+        body = value[1:-1].strip()
+        if not body:
+            return mapping
+        for part in _yaml_inline_parts(body):
+            key, separator, item = part.partition(":")
+            if not separator:
+                raise ValueError("unsupported inline YAML mapping")
+            mapping[str(_yaml_scalar(key))] = _yaml_scalar(item)
+        return mapping
+    if value[0] == '"':
+        try:
+            decoded = json.loads(value)
+            return decoded if isinstance(decoded, (str, int, float, bool)) or decoded is None else value
+        except ValueError:
+            raise ValueError("invalid quoted YAML scalar")
+    if value[0] == "'" and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    lowered = value.casefold()
+    if lowered in ("null", "~"):
+        return None
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    if re.fullmatch(r"[-+]?[0-9]+", value):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    return value
+
+
+def _parse_yaml_subset(text: str):
+    """Parse ordinary YAML mappings/sequences without constructors, tags, aliases or file access."""
+    lines = []
+    for raw in text.splitlines():
+        if "\t" in raw[:len(raw) - len(raw.lstrip())]:
+            raise ValueError("YAML indentation uses tabs")
+        content = _strip_yaml_comment(raw).strip()
+        if not content or content in ("---", "..."):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        lines.append((indent, content))
+
+    key_pattern = re.compile(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
+
+    def parse_block(index: int, indent: int):
+        is_sequence = lines[index][1].startswith("-")
+        result = [] if is_sequence else {}
+        while index < len(lines) and lines[index][0] == indent:
+            content = lines[index][1]
+            if is_sequence:
+                if not content.startswith("-") or (len(content) > 1 and content[1] != " "):
+                    break
+                item_text = content[1:].strip()
+                index += 1
+                match = key_pattern.match(item_text)
+                if match:
+                    item = {}
+                    key, raw_value = match.groups()
+                    if raw_value:
+                        item[key] = _yaml_scalar(raw_value)
+                    elif index < len(lines) and lines[index][0] > indent:
+                        item[key], index = parse_block(index, lines[index][0])
+                    else:
+                        item[key] = {}
+                    if index < len(lines) and lines[index][0] > indent:
+                        nested, index = parse_block(index, lines[index][0])
+                        if isinstance(nested, dict):
+                            item.update(nested)
+                    result.append(item)
+                elif item_text:
+                    result.append(_yaml_scalar(item_text))
+                    if index < len(lines) and lines[index][0] > indent:
+                        raise ValueError("unsupported nested YAML sequence value")
+                elif index < len(lines) and lines[index][0] > indent:
+                    child, index = parse_block(index, lines[index][0])
+                    result.append(child)
+                else:
+                    result.append(None)
+            else:
+                if content.startswith("-"):
+                    break
+                match = key_pattern.match(content)
+                if not match:
+                    raise ValueError("unsupported YAML mapping entry")
+                key, raw_value = match.groups()
+                index += 1
+                if raw_value in ("|", ">", "|-", ">-"):
+                    while index < len(lines) and lines[index][0] > indent:
+                        index += 1
+                    result[key] = "[block]"
+                elif raw_value:
+                    result[key] = _yaml_scalar(raw_value)
+                elif index < len(lines) and lines[index][0] > indent:
+                    result[key], index = parse_block(index, lines[index][0])
+                else:
+                    result[key] = {}
+        return result, index
+
+    if not lines:
+        return {}
+    parsed, end = parse_block(0, lines[0][0])
+    if end != len(lines) or not isinstance(parsed, dict):
+        raise ValueError("unsupported YAML document shape")
+    return parsed
+
+
+def _load_config(home: Path):
+    path = home / "config.yaml"
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not path.is_file() or info.st_size > 256 * 1024:
+            raise ValueError("config file is not a bounded regular file")
+        with path.open("rb") as handle:
+            raw = handle.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            raise ValueError("config file exceeds read bound")
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeError, ValueError):
+        return None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            parsed = _parse_yaml_subset(text)
+        except (ValueError, TypeError):
+            return None
+    else:
+        try:
+            parsed = yaml.safe_load(text)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+CONFIG_DRIFT_PATHS = {
+    "model provider": ("model", "provider"),
+    "selected model": ("model", "default"),
+    "enabled toolsets": ("toolsets", "enabled"),
+    "terminal backend": ("terminal", "backend"),
+    "memory provider": ("memory", "provider"),
+    "approval mode": ("approvals", "mode"),
+    "delegation model": ("delegation", "model"),
+}
+
+
+def _nested_value(data, path):
+    current = data
+    for key in path:
+        if not isinstance(current, dict) or key not in current:
+            return None, False
+        current = current[key]
+    if current is None or isinstance(current, (dict, list)) and not current:
+        return None, False
+    try:
+        stable = json.dumps(current, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None, False
+    if len(stable.encode("utf-8")) > 512:
+        return None, False
+    return stable, True
+
+
+def _check_config_drift(homes, ids, private_ids, hosts):
+    command = ("stat", "config.yaml")
+    configs = [_load_config(home) for home in homes]
+    unavailable = [index for index, config in enumerate(configs) if config is None]
+    drift = []
+    for key, path in CONFIG_DRIFT_PATHS.items():
+        seen = {}
+        for index, config in enumerate(configs):
+            if config is None:
+                continue
+            value, present = _nested_value(config, path)
+            if present:
+                seen.setdefault(value, []).append(index)
+        if len(seen) > 1:
+            different = sorted({ids[index] for group in seen.values() for index in group})
+            drift.append((key, different))
+    if drift:
+        evidence = "Allowlisted config keys differ: " + "; ".join(
+            "{} across {}".format(key, ", ".join(profile_ids))
+            for key, profile_ids in drift
+        ) + ". Values are not reported."
+        status, severity = "warn", "low"
+    elif unavailable:
+        evidence = "Config comparison is unknown for {} targeted profile(s); values are not reported.".format(len(unavailable))
+        status, severity = "unknown", "info"
+    elif len(homes) < 2:
+        evidence = "Config drift requires at least two targeted profiles; values are not reported."
+        status, severity = "info", "info"
+    else:
+        evidence = "No differences found in the allowlisted config keys across {} profiles.".format(len(homes))
+        status, severity = "pass", "info"
+    return _finding("profiles.config_drift", None, status, severity, "Profile config drift",
+                    evidence, command, private_ids, hosts)
+
+
+def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not path.is_file() or info.st_size > limit:
+            return None
+        with path.open("rb") as handle:
+            raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        return json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _cron_jobs(home: Path):
+    payload = _read_json_bounded(home / "cron" / "jobs.json")
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if isinstance(jobs, dict):
+        return [job for job in jobs.values() if isinstance(job, dict)]
+    if isinstance(jobs, list):
+        return [job for job in jobs if isinstance(job, dict)]
+    return None
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    try:
+        return os.path.commonpath((str(path), str(parent))) == str(parent)
+    except (ValueError, OSError):
+        return False
+
+
+def _resolved_path(raw: object, base: Path) -> Optional[Path]:
+    if not isinstance(raw, str) or not raw or len(raw) > 4096 or "\n" in raw or "\r" in raw:
+        return None
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = base / path
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _is_external_mount_path(path: Path) -> bool:
+    rendered = os.path.normcase(os.path.abspath(str(path)))
+    if sys.platform == "darwin" and (rendered == "/Volumes" or rendered.startswith("/Volumes/")):
+        return True
+    if sys.platform.startswith("win"):
+        import ntpath
+        drive = ntpath.splitdrive(rendered)[0].casefold()
+        home_drive = ntpath.splitdrive(os.path.abspath(str(Path.home())))[0].casefold()
+        return bool(drive and home_drive and drive != home_drive)
+    excluded_mounts = {"/", "/proc", "/sys", "/dev", "/run"}
+    current = path
+    while True:
+        rendered_parent = os.path.normcase(os.path.abspath(str(current)))
+        if rendered_parent not in excluded_mounts:
+            try:
+                if os.path.ismount(str(current)):
+                    return True
+            except OSError:
+                pass
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
+def _is_tcc_protected_path(path: Path) -> bool:
+    if sys.platform != "darwin":
+        return False
+    user_home = Path.home().resolve(strict=False)
+    return any(_is_under(path, user_home / name) for name in ("Desktop", "Documents", "Downloads"))
+
+
+def _profile_skill_symlinks(home: Path, profile_id: str):
+    root = home / "skills"
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+    result = []
+    if root.is_symlink():
+        result.append((root, profile_id))
+        return result, False
+    if not root.is_dir():
+        return result, False
+    try:
+        for index, entry in enumerate(root.iterdir()):
+            if index >= 1000:
+                return result, False
+            try:
+                if entry.is_symlink():
+                    result.append((entry, profile_id))
+            except OSError:
+                return result, False
+    except OSError:
+        return result, False
+    return result, True
+
+
+def _check_skill_link_farm(homes, ids, private_ids, hosts):
+    command = ("stat", "skills")
+    target_profiles = {}
+    dangling_profiles = set()
+    external_profiles = set()
+    external_targets = set()
+    unknown_profiles = set()
+    dangling_count = 0
+    link_count = 0
+    for home, profile_id in zip(homes[:256], ids[:256]):
+        links, complete = _profile_skill_symlinks(home, profile_id)
+        if not complete:
+            unknown_profiles.add(profile_id)
+        for link, link_profile in links:
+            link_count += 1
+            try:
+                target = link.resolve(strict=False)
+                if not link.exists():
+                    dangling_profiles.add(link_profile)
+                    dangling_count += 1
+                else:
+                    target_key = os.path.normcase(str(target))
+                    target_profiles.setdefault(target_key, set()).add(link_profile)
+                    if _is_external_mount_path(target):
+                        external_profiles.add(link_profile)
+                        external_targets.add(target_key)
+            except (OSError, RuntimeError):
+                unknown_profiles.add(link_profile)
+    shared = {target: profiles for target, profiles in target_profiles.items() if len(profiles) > 1}
+    shared_ids = sorted({profile for profiles in shared.values() for profile in profiles})
+    affected_ids = sorted(dangling_profiles | external_profiles | set(shared_ids))
+    evidence = (
+        "Inspected {} skill symlinks across {} targeted profiles; shared target count: {}; "
+        "dangling targets: {}; external-volume targets: {}; affected profile ids: {}."
+    ).format(
+        link_count, min(len(homes), 256), len(shared), dangling_count,
+        len(external_targets), ", ".join(affected_ids[:20]) or "none",
+    )
+    if len(homes) > 256:
+        evidence += " Profile scan capped at 256."
+    if dangling_count or external_targets:
+        status, severity = "warn", "low"
+    elif unknown_profiles or len(homes) > 256:
+        status, severity = "unknown", "info"
+    elif shared:
+        status, severity = "info", "info"
+    else:
+        status, severity = "pass", "info"
+    return _finding("skills.link_farm", None, status, severity, "Skill link farm", evidence,
+                    command, private_ids, hosts)
+
+
+def _gateway_runner_present() -> bool:
+    home = Path.home()
+    if sys.platform == "darwin":
+        root = home / "Library" / "LaunchAgents"
+        try:
+            entries = list(root.iterdir())[:256]
+        except OSError:
+            return False
+        try:
+            import plistlib
+        except ImportError:
+            return False
+        for entry in entries:
+            if entry.suffix != ".plist":
+                continue
+            try:
+                info = entry.lstat()
+                if entry.is_symlink() or not entry.is_file() or info.st_size > 256 * 1024:
+                    continue
+                with entry.open("rb") as handle:
+                    data = plistlib.loads(handle.read(256 * 1024 + 1))
+                if not isinstance(data, dict):
+                    continue
+                command = [data.get("Label", ""), data.get("Program", "")]
+                args = data.get("ProgramArguments", [])
+                if isinstance(args, list):
+                    command.extend(item for item in args if isinstance(item, str))
+                text = " ".join(str(item) for item in command).casefold()
+                if "hermes" in text and "gateway" in text:
+                    return True
+            except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
+                continue
+        return False
+    if sys.platform.startswith("linux"):
+        roots = (home / ".config" / "systemd" / "user", home / ".local" / "share" / "systemd" / "user")
+        for root in roots:
+            try:
+                entries = list(root.glob("*.service"))[:256]
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    info = entry.lstat()
+                    if entry.is_symlink() or not entry.is_file() or info.st_size > 64 * 1024:
+                        continue
+                    with entry.open("rb") as handle:
+                        text = handle.read(64 * 1024 + 1).decode("utf-8", errors="ignore").casefold()
+                    if "hermes" in text and "gateway" in text:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def _check_gateway_external_paths(homes, ids, private_ids, hosts):
+    command = ("stat", "cron/jobs.json", "skills")
+    tcc_platform = sys.platform == "darwin"
+    gateway_present = _gateway_runner_present()
+    external_profiles, tcc_profiles = set(), set()
+    external_path_count, tcc_path_count = 0, 0
+    scanned_paths = 0
+    for home, profile_id in zip(homes[:256], ids[:256]):
+        jobs = _cron_jobs(home)
+        if jobs is not None:
+            for job in jobs[:1000]:
+                for key in ("workdir", "script_path", "monitor_script", "monitor_script_path", "script"):
+                    raw = job.get(key)
+                    if key in ("script", "monitor_script") and isinstance(raw, str):
+                        if not (raw.startswith(("/", "~")) or ":\\" in raw or "/" in raw):
+                            continue
+                    path = _resolved_path(raw, home)
+                    if path is None:
+                        continue
+                    scanned_paths += 1
+                    if _is_external_mount_path(path):
+                        external_profiles.add(profile_id)
+                        external_path_count += 1
+                    if tcc_platform and _is_tcc_protected_path(path):
+                        tcc_profiles.add(profile_id)
+                        tcc_path_count += 1
+        links, _ = _profile_skill_symlinks(home, profile_id)
+        for link, link_profile in links:
+            try:
+                target = link.resolve(strict=False)
+            except (OSError, RuntimeError):
+                continue
+            scanned_paths += 1
+            if _is_external_mount_path(target):
+                external_profiles.add(link_profile)
+            if tcc_platform and _is_tcc_protected_path(target):
+                tcc_profiles.add(link_profile)
+    affected = sorted(external_profiles | tcc_profiles)
+    if tcc_platform:
+        issue_count = len(external_profiles | tcc_profiles)
+        evidence = (
+            "Inspected {} configured paths; external-mount profile count: {}; "
+            "TCC-protected profile count: {}; affected profile ids: {}; gateway runner present: {}."
+        ).format(scanned_paths, len(external_profiles), len(tcc_profiles),
+                 ", ".join(affected[:20]) or "none", "yes" if gateway_present else "no")
+        finding = _finding("gateway.external_volume_paths", None,
+                           "warn" if issue_count else "pass",
+                           "medium" if issue_count and gateway_present else ("low" if issue_count else "info"),
+                           "Gateway external-volume paths", evidence, command, private_ids, hosts)
+        if issue_count:
+            finding["fix_plan"] = {
+                "summary": "Move cron scripts, workdirs, and linked skills to the internal disk, or grant Full Disk Access to the gateway Python executable.",
+                "commands": [], "requires_approval": True, "reversible": True,
+            }
+        return [finding]
+    evidence = "External-mount profile count: {}; affected profile ids: {}.".format(
+        len(external_profiles), ", ".join(sorted(external_profiles)[:20]) or "none")
+    external = _finding("gateway.external_volume_paths", None,
+                        "info" if external_profiles else "pass", "info",
+                        "External-mount paths", evidence, command, private_ids, hosts)
+    unsupported = _finding(
+        "gateway.external_volume_paths", None, "unsupported", "info",
+        "TCC path assessment",
+        "TCC-protected location checks are unsupported on this platform; gateway runner presence: {}.".format(
+            "yes" if gateway_present else "no"),
+        command, private_ids, hosts,
+    )
+    return [external, unsupported]
+
+
+def _job_interval_seconds(schedule):
+    if not isinstance(schedule, dict):
+        return None
+    if schedule.get("kind") == "interval":
+        minutes = schedule.get("minutes")
+        if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and 0 < minutes <= 5256000:
+            return float(minutes) * 60
+    if schedule.get("kind") == "cron":
+        fields = str(schedule.get("expr") or "").split()
+        if len(fields) >= 5:
+            minute = fields[0]
+            if minute == "*":
+                return 60.0
+            match = re.fullmatch(r"\*/([1-9][0-9]*)", minute)
+            if match:
+                return float(int(match.group(1)) * 60)
+            if fields[1] == "*":
+                hour_step = re.fullmatch(r"\*/([1-9][0-9]*)", fields[1])
+                if hour_step:
+                    return float(int(hour_step.group(1)) * 3600)
+    return None
+
+
+def _parse_job_time(value):
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    try:
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _job_reference_exists(raw, home: Path) -> Optional[bool]:
+    if not isinstance(raw, str) or not raw or len(raw) > 4096 or "\n" in raw or "\r" in raw:
+        return None
+    path = _resolved_path(raw, home)
+    if path is None:
+        return None
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
+def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "cron/jobs.json")
+    jobs = _cron_jobs(home)
+    if jobs is None:
+        path = home / "cron" / "jobs.json"
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return _finding("cron.job_health", profile_id, "pass", "info", "Cron job health",
+                            "Cron store absent; jobs by state: none.", command, private_ids, hosts)
+        except OSError:
+            pass
+        return _finding("cron.job_health", profile_id, "unknown", "info", "Cron job health",
+                        "Cron store could not be parsed within the read bound.", command, private_ids, hosts)
+    state_counts = {name: 0 for name in ("scheduled", "paused", "running", "error", "completed", "other")}
+    enabled_errors = 0
+    delivery_errors = 0
+    stale = 0
+    missing_references = 0
+    paused = 0
+    now = datetime.now(timezone.utc)
+    for job in jobs[:1000]:
+        state = job.get("state")
+        safe_state = state if state in ("scheduled", "paused", "running", "error", "completed") else "other"
+        state_counts[safe_state] += 1
+        if state == "paused":
+            paused += 1
+        enabled = job.get("enabled") is True
+        if enabled and str(job.get("last_status") or "").casefold() == "error":
+            enabled_errors += 1
+        if job.get("last_delivery_error"):
+            delivery_errors += 1
+        interval = _job_interval_seconds(job.get("schedule"))
+        next_run = _parse_job_time(job.get("next_run_at"))
+        if enabled and interval and next_run and (now - next_run).total_seconds() > 2 * interval:
+            stale += 1
+        for key in ("workdir", "script", "script_path", "monitor_script", "monitor_script_path"):
+            raw = job.get(key)
+            if key in ("script", "monitor_script") and isinstance(raw, str):
+                if not (raw.startswith(("/", "~")) or ":\\" in raw or "/" in raw):
+                    continue
+            exists = _job_reference_exists(raw, home)
+            if exists is False:
+                missing_references += 1
+    if len(jobs) > 1000:
+        status, severity = "unknown", "info"
+        extra = " Job scan capped at 1000."
+    else:
+        issues = enabled_errors + delivery_errors + stale + missing_references
+        status, severity = ("warn", "low") if issues else (("info", "info") if paused else ("pass", "info"))
+        extra = ""
+    evidence = (
+        "Jobs by state: scheduled={}, paused={}, running={}, error={}, completed={}, other={}; "
+        "enabled job errors: {}; delivery errors: {}; stale scheduled jobs: {}; "
+        "missing file references: {}; paused jobs: {}.{}"
+    ).format(state_counts["scheduled"], state_counts["paused"], state_counts["running"],
+             state_counts["error"], state_counts["completed"], state_counts["other"],
+             enabled_errors, delivery_errors, stale, missing_references, paused, extra)
+    return _finding("cron.job_health", profile_id, status, severity, "Cron job health", evidence,
+                    command, private_ids, hosts)
+
+
+def _mcp_servers(config):
+    servers = config.get("mcp_servers")
+    if isinstance(servers, dict):
+        return [value for value in servers.values() if isinstance(value, dict)]
+    if isinstance(servers, list):
+        return [value for value in servers if isinstance(value, dict)]
+    if servers is None:
+        return []
+    return None
+
+
+def _check_mcp_servers(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "config.yaml")
+    config = _load_config(home)
+    if config is None:
+        return _finding("mcp.servers", profile_id, "unknown", "info", "MCP servers",
+                        "MCP configuration could not be parsed within the read bound.", command,
+                        private_ids, hosts)
+    servers = _mcp_servers(config)
+    if servers is None:
+        return _finding("mcp.servers", profile_id, "unknown", "info", "MCP servers",
+                        "MCP server entries have an unsupported shape.", command, private_ids, hosts)
+    stdio_count, http_count, unknown_count = 0, 0, 0
+    unresolved = []
+    for server in servers[:1000]:
+        url = server.get("url")
+        transport = str(server.get("transport") or server.get("type") or "").casefold()
+        if isinstance(url, str) and url or transport in ("http", "streamable-http", "sse"):
+            http_count += 1
+            continue
+        binary = server.get("command")
+        if not isinstance(binary, str) or not binary or len(binary) > 1024:
+            unknown_count += 1
+            continue
+        stdio_count += 1
+        candidate = Path(binary).expanduser()
+        if candidate.is_absolute() or "/" in binary or "\\" in binary:
+            resolved = candidate.is_file()
+        else:
+            resolved = shutil.which(binary) is not None
+        if not resolved:
+            base = Path(binary).name
+            safe_base = base if re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", base) and not base.lower().startswith(("sk-", "token")) else "[redacted]"
+            if safe_base not in unresolved:
+                unresolved.append(safe_base)
+    if len(servers) > 1000:
+        unknown_count += len(servers) - 1000
+    evidence = "MCP counts: stdio servers: {}; HTTP servers: {}; entries unknown: {}; unresolved commands: {}; unresolved command basenames: {}. HTTP endpoints were not contacted; args, env and headers are not reported.".format(
+        stdio_count, http_count, unknown_count, len(unresolved), ", ".join(unresolved[:20]) or "none")
+    status, severity = ("warn", "low") if unresolved else (("unknown", "info") if unknown_count else ("pass", "info"))
+    return _finding("mcp.servers", profile_id, status, severity, "MCP server commands",
+                    evidence, command, private_ids, hosts)
+
+
+def _expiry_value(value):
+    parsed = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            epoch = float(value) / (1000.0 if abs(float(value)) > 100000000000 else 1.0)
+            parsed = datetime.fromtimestamp(epoch, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str) and len(value) <= 128:
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+                epoch = float(text) / (1000.0 if float(text) > 100000000000 else 1.0)
+                parsed = datetime.fromtimestamp(epoch, timezone.utc)
+            else:
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                parsed = datetime.fromisoformat(text)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                parsed = parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parsed
+
+
+def _provider_expiry_state(value, now):
+    expiry_keys = {"expires_at", "expires_at_ms", "access_token_expires_at", "expiry"}
+    found = []
+    nodes = [(value, 0)]
+    seen = 0
+    while nodes and seen < 2000:
+        current, depth = nodes.pop()
+        seen += 1
+        if depth > 6:
+            continue
+        if isinstance(current, dict):
+            for key, item in current.items():
+                if isinstance(key, str) and key.casefold() in expiry_keys:
+                    found.append(_expiry_value(item))
+                elif isinstance(item, (dict, list)):
+                    nodes.append((item, depth + 1))
+        elif isinstance(current, list):
+            nodes.extend((item, depth + 1) for item in current[:256] if isinstance(item, (dict, list)))
+    if nodes:
+        return "unknown"
+    if not found:
+        return "no expiry timestamp"
+    parsed = [item for item in found if item is not None]
+    if not parsed:
+        return "unknown"
+    earliest = min(parsed)
+    if earliest <= now:
+        return "past"
+    if earliest <= now + timedelta(days=7):
+        return "within 7 days"
+    return "future"
+
+
+def _check_auth_expiry(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "auth.json")
+    path = home / "auth.json"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return _finding("auth.expiry", profile_id, "pass", "info", "Auth expiry metadata",
+                        "auth.json absent; providers: 0.", command, private_ids, hosts)
+    except OSError:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json metadata could not be read.", command, private_ids, hosts)
+    payload = _read_json_bounded(path)
+    if not isinstance(payload, dict):
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json format is unknown or exceeds the read bound.", command, private_ids, hosts)
+    containers = []
+    for container_name in ("providers", "credential_pool"):
+        container = payload.get(container_name)
+        if isinstance(container, dict):
+            containers.append(container)
+    if not containers and isinstance(payload.get("systems"), dict):
+        systems = payload["systems"]
+        if "nous_portal" in systems:
+            containers = [{"nous": systems["nous_portal"]}]
+    if not containers:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json provider-store format is unknown.", command, private_ids, hosts)
+    provider_values = {}
+    for container in containers:
+        for name, value in list(container.items())[:256]:
+            if not isinstance(name, str):
+                continue
+            safe_name = name if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) and not name.lower().startswith(("sk-", "token")) else "[redacted provider]"
+            provider_values.setdefault(safe_name, value)
+    if len(provider_values) > 256:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "Provider scan exceeded the 256-provider bound.", command, private_ids, hosts)
+    now = datetime.now(timezone.utc)
+    states = [(name, _provider_expiry_state(value, now)) for name, value in sorted(provider_values.items())]
+    if any(state in ("past", "within 7 days") for _, state in states):
+        status, severity = "warn", "low"
+    elif any(state == "unknown" for _, state in states):
+        status, severity = "unknown", "info"
+    else:
+        status, severity = "pass", "info"
+    evidence = "auth.json present; provider expiry metadata: {}.".format(
+        "; ".join("{}: {}".format(name, state) for name, state in states[:40]) or "no providers")
+    if len(states) > 40:
+        evidence += " Additional providers omitted."
+    return _finding("auth.expiry", profile_id, status, severity, "Auth expiry metadata",
+                    evidence, command, private_ids, hosts)
+
+
+STATE_WAL_WARN_BYTES = 256 * 1024 * 1024
+
+
+def _check_state_db_wal(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "state.db", "state.db-wal")
+    sizes = {}
+    for name in ("state.db", "state.db-wal"):
+        path = home / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            sizes[name] = None
+            continue
+        except OSError:
+            return _finding("state.db.wal", profile_id, "unknown", "info", "State database WAL",
+                            "State database metadata could not be read.", command, private_ids, hosts)
+        if path.is_symlink() or not path.is_file():
+            return _finding("state.db.wal", profile_id, "unknown", "info", "State database WAL",
+                            "State database path is not a regular file.", command, private_ids, hosts)
+        sizes[name] = info.st_size
+    db_size = sizes["state.db"]
+    wal_size = sizes["state.db-wal"] or 0
+    status, severity = ("warn", "low") if wal_size > STATE_WAL_WARN_BYTES else ("pass", "info")
+    evidence = "Database size: {}; WAL size: {} bytes; warning threshold: greater than {} bytes (metadata only).".format(
+        "absent" if db_size is None else "{} bytes".format(db_size), wal_size, STATE_WAL_WARN_BYTES)
+    return _finding("state.db.wal", profile_id, status, severity, "State database WAL size",
+                    evidence, command, private_ids, hosts)
+
+
 def _check_state_db(home: Path, profile_id: str, private_ids: Sequence[Tuple[str, str]],
                     hosts: Sequence[str]) -> Dict[str, object]:
     command = ("stat", "state.db", "state.db-wal")
@@ -743,6 +1592,18 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 private_ids, hosts, profile_ids, args.show_profile_names,
             ))
 
+    if "profiles.config_drift" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        findings.append(_check_config_drift(targeted_homes, targeted_ids, private_ids, hosts))
+    if "skills.link_farm" in selected or "gateway.external_volume_paths" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        if "skills.link_farm" in selected:
+            findings.append(_check_skill_link_farm(targeted_homes, targeted_ids, private_ids, hosts))
+        if "gateway.external_volume_paths" in selected:
+            findings.extend(_check_gateway_external_paths(targeted_homes, targeted_ids, private_ids, hosts))
+
     for name in names:
         profile_id = profile_ids[name]
         home = _profile_home(root, name)
@@ -752,6 +1613,14 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             findings.append(_check_cron_store(home, profile_id, private_ids, hosts))
         if "state.db.presence" in selected:
             findings.append(_check_state_db(home, profile_id, private_ids, hosts))
+        if "cron.job_health" in selected:
+            findings.append(_check_cron_job_health(home, profile_id, private_ids, hosts))
+        if "mcp.servers" in selected:
+            findings.append(_check_mcp_servers(home, profile_id, private_ids, hosts))
+        if "auth.expiry" in selected:
+            findings.append(_check_auth_expiry(home, profile_id, private_ids, hosts))
+        if "state.db.wal" in selected:
+            findings.append(_check_state_db_wal(home, profile_id, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:
