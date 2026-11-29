@@ -75,9 +75,13 @@ def test_windows_batch_launcher_uses_cmd_exe_without_shell_true(monkeypatch):
 
     command = module._command_argv(executable, ("--version",))
 
-    assert command == (
-        r'C:\Windows\System32\cmd.exe /d /s /c ""C:\Program Files\Hermes\hermes.cmd" --version"'
-    )
+    assert command == [
+        r"C:\Windows\System32\cmd.exe",
+        "/d",
+        "/s",
+        "/c",
+        r'""C:\Program Files\Hermes\hermes.cmd" --version"',
+    ]
 
 
 def test_pathext_discovery_runs_hermes_without_an_explicit_path(tmp_path):
