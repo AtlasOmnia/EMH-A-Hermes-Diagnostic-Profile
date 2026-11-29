@@ -8,8 +8,8 @@ anything. Fail-closed: network errors are a diagnostic result.
 
 Usage:
   python3 upstream_check.py --installed 0.2.14
-  python3 upstream_check.py --installed 0.2.14 --fetch skills/emh-gateway-diagnostics/SKILL.md
-  python3 upstream_check.py --fetch skills/emh-gateway-diagnostics/SKILL.md --ref v0.2.14
+  python3 upstream_check.py --installed 0.2.14 --fetch skills/emh-gateway/SKILL.md
+  python3 upstream_check.py --fetch skills/emh-gateway/SKILL.md --ref v0.2.14
   python3 upstream_check.py --offline --installed 0.2.14
 """
 

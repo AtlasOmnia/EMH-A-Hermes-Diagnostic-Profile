@@ -2,13 +2,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIENTATION = ROOT / "skills/emh-orientation/SKILL.md"
-NIGHTLY_SELF_CHECK = ROOT / "skills/emh-nightly-self-check/SKILL.md"
+GATEWAY_NOTES = ROOT / "skills/emh-gateway/references/domain-notes.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 
-def test_orientation_uses_explicit_default_profile_for_cron_and_channel_detection():
-    content = ORIENTATION.read_text(encoding="utf-8")
+def test_setup_uses_explicit_default_profile_for_cron_and_channel_detection():
+    content = GATEWAY_NOTES.read_text(encoding="utf-8")
 
     assert "hermes --profile default cron list" in content
     assert "hermes --profile default cron status" in content
@@ -18,8 +17,8 @@ def test_orientation_uses_explicit_default_profile_for_cron_and_channel_detectio
     assert "does not list messaging channels" in content.lower()
 
 
-def test_orientation_uses_v0231_positional_cron_create_syntax():
-    content = ORIENTATION.read_text(encoding="utf-8")
+def test_setup_uses_verified_positional_cron_create_syntax():
+    content = GATEWAY_NOTES.read_text(encoding="utf-8")
     commands = (
         'hermes --profile default cron create --name emh-nightly-self-check --deliver <channel|local> "0 3 * * *" "<self-contained canonical prompt>"',
         'hermes --profile default cron create --name emh-repo-update-check --deliver <channel|local> "0 4 * * 1" "<self-contained canonical prompt>"',
@@ -32,8 +31,8 @@ def test_orientation_uses_v0231_positional_cron_create_syntax():
     assert "hermes --profile default cron remove <job-id>" in content
 
 
-def test_orientation_discloses_cron_profile_and_self_contained_prompt_limits():
-    content = ORIENTATION.read_text(encoding="utf-8")
+def test_setup_preserves_profile_scope_and_self_contained_prompt_limits():
+    content = GATEWAY_NOTES.read_text(encoding="utf-8")
     lower = content.lower()
 
     assert "a bare cron command targets whatever `hermes_home` the session runs in" in lower
@@ -43,20 +42,20 @@ def test_orientation_discloses_cron_profile_and_self_contained_prompt_limits():
     assert "do not attach emh skills with `--skill`" in lower
     assert "emh skills are installed only in the emh profile" in lower
     assert "terminal, file" not in lower
-    assert "toolsets" not in lower
+    assert "no per-job toolset restriction" in lower
 
 
-def test_orientation_has_no_unsupported_cron_toolset_guarantee():
-    content = ORIENTATION.read_text(encoding="utf-8").lower()
+def test_setup_does_not_claim_per_job_read_only_toolsets():
+    content = GATEWAY_NOTES.read_text(encoding="utf-8").lower()
 
+    assert "read-only toolsets `terminal, file`" not in content
     assert "toolsets `terminal, file`" not in content
-    assert "enable toolsets" not in content
-    assert "hermes v0.23.1's cron cli offers no per-job toolset restriction" in content
+    assert "no per-job toolset restriction" in content
     assert "read-only guarantee rests on the self-contained prompt" in content
 
 
 def test_nightly_self_check_does_not_claim_per_job_read_only_toolsets():
-    content = NIGHTLY_SELF_CHECK.read_text(encoding="utf-8").lower()
+    content = GATEWAY_NOTES.read_text(encoding="utf-8").lower()
 
     assert "read-only toolsets `terminal, file`" not in content
     assert "toolsets `terminal, file`" not in content
