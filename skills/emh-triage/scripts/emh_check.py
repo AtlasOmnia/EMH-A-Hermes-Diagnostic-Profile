@@ -710,109 +710,6 @@ def _yaml_scalar(raw: str):
     return value
 
 
-def _parse_yaml_subset(text: str):
-    """Parse ordinary YAML mappings/sequences without constructors, tags, aliases or file access."""
-    lines = []
-    for raw in text.splitlines():
-        if "\t" in raw[:len(raw) - len(raw.lstrip())]:
-            raise ValueError("YAML indentation uses tabs")
-        content = _strip_yaml_comment(raw).strip()
-        if not content or content in ("---", "..."):
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        lines.append((indent, content))
-
-    key_pattern = re.compile(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
-
-    def parse_block(index: int, indent: int):
-        is_sequence = lines[index][1].startswith("-")
-        result = [] if is_sequence else {}
-        while index < len(lines) and lines[index][0] == indent:
-            content = lines[index][1]
-            if is_sequence:
-                if not content.startswith("-") or (len(content) > 1 and content[1] != " "):
-                    break
-                item_text = content[1:].strip()
-                index += 1
-                match = key_pattern.match(item_text)
-                if match:
-                    item = {}
-                    key, raw_value = match.groups()
-                    if raw_value:
-                        item[key] = _yaml_scalar(raw_value)
-                    elif index < len(lines) and lines[index][0] > indent:
-                        item[key], index = parse_block(index, lines[index][0])
-                    else:
-                        item[key] = {}
-                    if index < len(lines) and lines[index][0] > indent:
-                        nested, index = parse_block(index, lines[index][0])
-                        if isinstance(nested, dict):
-                            item.update(nested)
-                    result.append(item)
-                elif item_text:
-                    result.append(_yaml_scalar(item_text))
-                    if index < len(lines) and lines[index][0] > indent:
-                        raise ValueError("unsupported nested YAML sequence value")
-                elif index < len(lines) and lines[index][0] > indent:
-                    child, index = parse_block(index, lines[index][0])
-                    result.append(child)
-                else:
-                    result.append(None)
-            else:
-                if content.startswith("-"):
-                    break
-                match = key_pattern.match(content)
-                if not match:
-                    raise ValueError("unsupported YAML mapping entry")
-                key, raw_value = match.groups()
-                index += 1
-                if raw_value in ("|", ">", "|-", ">-"):
-                    while index < len(lines) and lines[index][0] > indent:
-                        index += 1
-                    result[key] = "[block]"
-                elif raw_value:
-                    result[key] = _yaml_scalar(raw_value)
-                elif index < len(lines) and lines[index][0] > indent:
-                    result[key], index = parse_block(index, lines[index][0])
-                else:
-                    result[key] = {}
-        return result, index
-
-    if not lines:
-        return {}
-    parsed, end = parse_block(0, lines[0][0])
-    if end != len(lines) or not isinstance(parsed, dict):
-        raise ValueError("unsupported YAML document shape")
-    return parsed
-
-
-def _load_config(home: Path):
-    path = home / "config.yaml"
-    try:
-        info = path.lstat()
-        if path.is_symlink() or not path.is_file() or info.st_size > 256 * 1024:
-            raise ValueError("config file is not a bounded regular file")
-        with path.open("rb") as handle:
-            raw = handle.read(256 * 1024 + 1)
-        if len(raw) > 256 * 1024:
-            raise ValueError("config file exceeds read bound")
-        text = raw.decode("utf-8-sig")
-    except (OSError, UnicodeError, ValueError):
-        return None
-    try:
-        import yaml
-    except ImportError:
-        try:
-            parsed = _parse_yaml_subset(text)
-        except (ValueError, TypeError):
-            return None
-    else:
-        try:
-            parsed = yaml.safe_load(text)
-        except Exception:
-            return None
-    return parsed if isinstance(parsed, dict) else None
-
 
 CONFIG_DRIFT_PATHS = {
     "model provider": ("model", "provider"),
@@ -823,6 +720,492 @@ CONFIG_DRIFT_PATHS = {
     "approval mode": ("approvals", "mode"),
     "delegation model": ("delegation", "model"),
 }
+
+
+MCP_CONFIG_FIELDS = frozenset(("command", "url", "type", "transport"))
+MAX_SCOPED_CONFIG_LINES = 131072
+
+
+def _read_config_text(home: Path) -> Optional[str]:
+    path = home / "config.yaml"
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not path.is_file() or info.st_size > 256 * 1024:
+            return None
+        with path.open("rb") as handle:
+            raw = handle.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            return None
+        return raw.decode("utf-8-sig")
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _scoped_yaml_lines(text: str):
+    lines = []
+    for raw in text.splitlines():
+        leading = raw[:len(raw) - len(raw.lstrip(" \t"))]
+        content = _strip_yaml_comment(raw).strip()
+        if not content or content in ("---", "..."):
+            continue
+        lines.append((len(leading), content, "\t" in leading))
+        if len(lines) > MAX_SCOPED_CONFIG_LINES:
+            raise ValueError("config line bound exceeded")
+    return lines
+
+
+def _yaml_key(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        raise ValueError("empty YAML mapping key")
+    if value.startswith('"'):
+        parsed = json.loads(value)
+        if not isinstance(parsed, str):
+            raise ValueError("YAML mapping key is not text")
+        return parsed
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'"):
+            raise ValueError("invalid quoted YAML mapping key")
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def _yaml_mapping_entry(content: str):
+    quote = ""
+    escaped = False
+    stack = []
+    expected = {"[": "]", "{": "}"}
+    for index, char in enumerate(content):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if quote == "'":
+            if char == "'":
+                if index + 1 < len(content) and content[index + 1] == "'":
+                    continue
+                quote = ""
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char in expected:
+            stack.append(expected[char])
+        elif char in ("]", "}"):
+            if not stack or stack.pop() != char:
+                raise ValueError("unbalanced YAML flow collection")
+        elif char == ":" and not stack and (index + 1 == len(content) or content[index + 1].isspace()):
+            return _yaml_key(content[:index]), content[index + 1:].strip()
+    if quote or stack:
+        raise ValueError("unterminated YAML mapping entry")
+    return None
+
+
+def _yaml_flow_parts(text: str) -> List[str]:
+    parts, start, quote, escaped, stack = [], 0, "", False, []
+    expected = {"[": "]", "{": "}"}
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+        elif quote == '"' and char == "\\":
+            escaped = True
+        elif quote == "'":
+            if char == "'":
+                if index + 1 < len(text) and text[index + 1] == "'":
+                    index += 1
+                else:
+                    quote = ""
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char in expected:
+            stack.append(expected[char])
+        elif char in ("]", "}"):
+            if not stack or stack.pop() != char:
+                raise ValueError("unbalanced YAML flow collection")
+        elif char == "," and not stack:
+            parts.append(text[start:index].strip())
+            start = index + 1
+        index += 1
+    if quote or stack:
+        raise ValueError("unterminated YAML flow collection")
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _yaml_value_anchor(raw: str):
+    value = raw.strip()
+    if not value.startswith("&"):
+        return None, value
+    match = re.match(r"^&([A-Za-z0-9_-]+)(?:[ ]+(.*))?$", value, re.DOTALL)
+    if not match:
+        raise ValueError("invalid YAML anchor")
+    return match.group(1), (match.group(2) or "").strip()
+
+
+def _yaml_target_scalar(raw: str, anchors):
+    value = _strip_yaml_comment(raw).strip()
+    if not value:
+        return None
+    anchor, value = _yaml_value_anchor(value)
+    if not value:
+        raise ValueError("YAML anchor has no inline value")
+    alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+    if alias:
+        if alias.group(1) not in anchors:
+            raise ValueError("unresolved YAML alias")
+        parsed = anchors[alias.group(1)]
+    elif value.startswith("["):
+        if not value.endswith("]"):
+            raise ValueError("invalid YAML sequence")
+        body = value[1:-1].strip()
+        parsed = [] if not body else [_yaml_target_scalar(part, anchors) for part in _yaml_flow_parts(body)]
+    elif value.startswith("{"):
+        if not value.endswith("}"):
+            raise ValueError("invalid YAML mapping")
+        body = value[1:-1].strip()
+        parsed = {}
+        if body:
+            for part in _yaml_flow_parts(body):
+                pair = _yaml_mapping_entry(part)
+                if pair is None:
+                    raise ValueError("invalid YAML flow mapping entry")
+                key, item = pair
+                if key in parsed:
+                    raise ValueError("duplicate YAML mapping key")
+                parsed[key] = _yaml_target_scalar(item, anchors)
+    else:
+        parsed = _yaml_scalar(value)
+    if anchor:
+        anchors[anchor] = parsed
+    return parsed
+
+
+def _yaml_flow_mapping(raw: str):
+    value = raw.strip()
+    if not value.startswith("{") or not value.endswith("}"):
+        raise ValueError("expected YAML flow mapping")
+    body = value[1:-1].strip()
+    if not body:
+        return []
+    pairs = []
+    seen = set()
+    for part in _yaml_flow_parts(body):
+        pair = _yaml_mapping_entry(part)
+        if pair is None:
+            raise ValueError("invalid YAML flow mapping entry")
+        key, item = pair
+        if key in seen:
+            raise ValueError("duplicate YAML mapping key")
+        seen.add(key)
+        pairs.append((key, item))
+    return pairs
+
+
+def _top_level_block(lines, key: str):
+    matches = []
+    for index, (indent, content, has_tab) in enumerate(lines):
+        if indent != 0 or has_tab:
+            continue
+        pair = _yaml_mapping_entry(content)
+        if pair is not None:
+            if pair[0] == key:
+                matches.append((index, pair[1]))
+        elif content == key or content.startswith(key + " ") or content.startswith(key + chr(9)):
+            raise ValueError("malformed targeted YAML key")
+    if len(matches) > 1:
+        raise ValueError("duplicate targeted YAML key")
+    if not matches:
+        return None
+    index, raw_value = matches[0]
+    end = index + 1
+    while end < len(lines):
+        if lines[end][0] == 0:
+            if lines[end][2]:
+                raise ValueError("tab indentation at top level")
+            break
+        end += 1
+    return index, end, raw_value
+
+
+def _parse_target_node(lines, index: int, end: int, parent_indent: int, anchors, depth: int = 0):
+    if depth > 16 or index >= end or lines[index][0] <= parent_indent:
+        raise ValueError("invalid nested YAML value")
+    indent, content, has_tab = lines[index]
+    if has_tab:
+        raise ValueError("YAML indentation uses tabs")
+    is_sequence = content == "-" or content.startswith("- ")
+    result = [] if is_sequence else {}
+    while index < end and lines[index][0] == indent:
+        current_indent, current, current_has_tab = lines[index]
+        if current_has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if is_sequence:
+            if not (current == "-" or current.startswith("- ")):
+                raise ValueError("mixed YAML sequence and mapping")
+            item_text = current[1:].strip()
+            index += 1
+            if not item_text:
+                if index < end and lines[index][0] > indent:
+                    item, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                else:
+                    item = None
+                result.append(item)
+                continue
+            item_pair = _yaml_mapping_entry(item_text)
+            if item_pair is None:
+                item = _yaml_target_scalar(item_text, anchors)
+                if index < end and lines[index][0] > indent:
+                    raise ValueError("scalar YAML sequence item has nested content")
+                result.append(item)
+                continue
+            key, raw_value = item_pair
+            item = {}
+            if raw_value:
+                item[key] = _yaml_target_scalar(raw_value, anchors)
+            elif index < end and lines[index][0] > indent:
+                item[key], index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+            else:
+                item[key] = {}
+            if index < end and lines[index][0] > indent:
+                nested, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                if not isinstance(nested, dict):
+                    raise ValueError("sequence mapping continuation is not a mapping")
+                item.update(nested)
+            result.append(item)
+        else:
+            pair = _yaml_mapping_entry(current)
+            if pair is None:
+                raise ValueError("invalid targeted YAML mapping")
+            key, raw_value = pair
+            index += 1
+            if raw_value:
+                anchor, inline = _yaml_value_anchor(raw_value)
+                if inline:
+                    parsed = _yaml_target_scalar(inline, anchors)
+                elif index < end and lines[index][0] > indent:
+                    parsed, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                else:
+                    parsed = None
+                if anchor:
+                    anchors[anchor] = parsed
+                result[key] = parsed
+            elif index < end and lines[index][0] > indent:
+                result[key], index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+            else:
+                result[key] = {}
+    return result, index
+
+
+def _parse_selected_mapping_block(lines, index: int, end: int, parent_indent: int,
+                                  wanted, anchors, *, strict: bool):
+    if index >= end or lines[index][0] <= parent_indent:
+        return {}, index
+    first_indent = lines[index][0]
+    if lines[index][2]:
+        raise ValueError("YAML indentation uses tabs")
+    if lines[index][1].startswith("-"):
+        raise ValueError("targeted YAML block is not a mapping")
+    result = {}
+    while index < end and lines[index][0] > parent_indent:
+        indent, content, has_tab = lines[index]
+        if has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if indent < first_indent:
+            raise ValueError("inconsistent YAML indentation")
+        if indent > first_indent:
+            raise ValueError("orphan nested YAML value")
+        pair = _yaml_mapping_entry(content)
+        if pair is None:
+            if strict:
+                raise ValueError("invalid targeted YAML mapping entry")
+            index += 1
+            while index < end and lines[index][0] > first_indent:
+                index += 1
+            continue
+        key, raw_value = pair
+        index += 1
+        if key not in wanted:
+            while index < end and lines[index][0] > first_indent:
+                index += 1
+            continue
+        if key in result:
+            raise ValueError("duplicate targeted YAML field")
+        anchor, inline = _yaml_value_anchor(raw_value)
+        if inline:
+            value = _yaml_target_scalar(inline, anchors)
+            if index < end and lines[index][0] > first_indent:
+                raise ValueError("inline YAML scalar has nested content")
+        elif index < end and lines[index][0] > first_indent:
+            value, index = _parse_target_node(lines, index, end, first_indent, anchors)
+        else:
+            value = None
+        if anchor:
+            anchors[anchor] = value
+        result[key] = value
+    return result, index
+
+
+def _parse_mcp_fields_flow(raw: str, anchors):
+    fields = {}
+    for key, value in _yaml_flow_mapping(raw):
+        if key in MCP_CONFIG_FIELDS:
+            fields[key] = _yaml_target_scalar(value, anchors)
+    return fields
+
+
+def _parse_mcp_server_inline(raw: str, anchors):
+    anchor, value = _yaml_value_anchor(raw)
+    alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+    if alias:
+        server = anchors.get(alias.group(1))
+        if not isinstance(server, dict):
+            raise ValueError("unresolved MCP server alias")
+    elif value.startswith("{"):
+        server = _parse_mcp_fields_flow(value, anchors)
+    else:
+        raise ValueError("MCP server entry is not a mapping")
+    if anchor:
+        anchors[anchor] = server
+    return server
+
+
+def _parse_mcp_servers(text: str):
+    lines = _scoped_yaml_lines(text)
+    block = _top_level_block(lines, "mcp_servers")
+    if block is None:
+        return {}
+    root_index, end, raw_value = block
+    anchors = {}
+    root_anchor, inline = _yaml_value_anchor(raw_value)
+    if inline and inline.startswith("{"):
+        servers = {}
+        for name, server_raw in _yaml_flow_mapping(inline):
+            if name in servers:
+                raise ValueError("duplicate MCP server name")
+            servers[name] = _parse_mcp_server_inline(server_raw, anchors)
+        if root_anchor:
+            anchors[root_anchor] = servers
+        return servers
+    if inline:
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", inline)
+        if alias and isinstance(anchors.get(alias.group(1)), dict):
+            return anchors[alias.group(1)]
+        parsed = _yaml_target_scalar(inline, anchors)
+        if parsed is None:
+            return {}
+        raise ValueError("mcp_servers is not a mapping")
+
+    index = root_index + 1
+    if index >= end:
+        return {}
+    server_indent = lines[index][0]
+    if server_indent <= 0 or lines[index][2] or lines[index][1].startswith("-"):
+        raise ValueError("mcp_servers block is not a mapping")
+    servers = {}
+    while index < end and lines[index][0] > 0:
+        indent, content, has_tab = lines[index]
+        if has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if indent != server_indent:
+            raise ValueError("inconsistent MCP server indentation")
+        pair = _yaml_mapping_entry(content)
+        if pair is None:
+            raise ValueError("invalid MCP server mapping entry")
+        name, raw_server = pair
+        if name in servers:
+            raise ValueError("duplicate MCP server name")
+        index += 1
+        anchor, server_value = _yaml_value_anchor(raw_server)
+        if server_value:
+            server = _parse_mcp_server_inline(server_value, anchors)
+            if index < end and lines[index][0] > server_indent:
+                raise ValueError("inline MCP server has nested content")
+        else:
+            server, index = _parse_selected_mapping_block(
+                lines, index, end, server_indent, MCP_CONFIG_FIELDS, anchors, strict=True,
+            )
+        if anchor:
+            anchors[anchor] = server
+        servers[name] = server
+    if root_anchor:
+        anchors[root_anchor] = servers
+    return servers
+
+
+def _parse_drift_flow_section(raw: str, wanted, anchors):
+    anchor, value = _yaml_value_anchor(raw)
+    if value.startswith("*"):
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+        if not alias or not isinstance(anchors.get(alias.group(1)), dict):
+            raise ValueError("unresolved config section alias")
+        section = anchors[alias.group(1)]
+    elif value.startswith("{"):
+        section = {}
+        for key, item in _yaml_flow_mapping(value):
+            if key in wanted:
+                section[key] = _yaml_target_scalar(item, anchors)
+    else:
+        return {}
+    selected = {key: section[key] for key in wanted if key in section}
+    if anchor:
+        anchors[anchor] = section
+    return selected
+
+
+def _parse_config_drift_stdlib(text: str):
+    lines = _scoped_yaml_lines(text)
+    wanted_by_root = {}
+    for path in CONFIG_DRIFT_PATHS.values():
+        wanted_by_root.setdefault(path[0], set()).add(path[1])
+    result = {}
+    anchors = {}
+    for root_key, wanted in wanted_by_root.items():
+        block = _top_level_block(lines, root_key)
+        if block is None:
+            continue
+        root_index, end, raw_value = block
+        anchor, inline = _yaml_value_anchor(raw_value)
+        if inline:
+            selected = _parse_drift_flow_section(inline, wanted, anchors)
+            if anchor:
+                anchors[anchor] = selected
+        else:
+            selected, _ = _parse_selected_mapping_block(
+                lines, root_index + 1, end, 0, wanted, anchors, strict=False,
+            )
+            if anchor:
+                anchors[anchor] = selected
+        result[root_key] = selected
+    return result
+
+
+def _load_config_for_drift(home: Path):
+    text = _read_config_text(home)
+    if text is None:
+        return None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            parsed = _parse_config_drift_stdlib(text)
+        except (ValueError, TypeError, RecursionError):
+            return None
+    else:
+        try:
+            parsed = yaml.safe_load(text)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _nested_value(data, path):
@@ -844,7 +1227,7 @@ def _nested_value(data, path):
 
 def _check_config_drift(homes, ids, private_ids, hosts):
     command = ("stat", "config.yaml")
-    configs = [_load_config(home) for home in homes]
+    configs = [_load_config_for_drift(home) for home in homes]
     unavailable = [index for index, config in enumerate(configs) if config is None]
     drift = []
     for key, path in CONFIG_DRIFT_PATHS.items():
@@ -1282,15 +1665,32 @@ def _mcp_servers(config):
 
 def _check_mcp_servers(home: Path, profile_id: str, private_ids, hosts):
     command = ("stat", "config.yaml")
-    config = _load_config(home)
-    if config is None:
+    config_path = home / "config.yaml"
+    try:
+        home.lstat()
+    except OSError:
+        servers_data = None
+    else:
+        if home.is_symlink() or not home.is_dir():
+            servers_data = None
+        else:
+            try:
+                config_path.lstat()
+            except FileNotFoundError:
+                servers_data = {}
+            except OSError:
+                servers_data = None
+            else:
+                text = _read_config_text(home)
+                try:
+                    servers_data = _parse_mcp_servers(text) if text is not None else None
+                except (ValueError, TypeError, RecursionError):
+                    servers_data = None
+    if servers_data is None:
         return _finding("mcp.servers", profile_id, "unknown", "info", "MCP servers",
                         "MCP configuration could not be parsed within the read bound.", command,
                         private_ids, hosts)
-    servers = _mcp_servers(config)
-    if servers is None:
-        return _finding("mcp.servers", profile_id, "unknown", "info", "MCP servers",
-                        "MCP server entries have an unsupported shape.", command, private_ids, hosts)
+    servers = list(servers_data.values())
     stdio_count, http_count, unknown_count = 0, 0, 0
     unresolved = []
     for server in servers[:1000]:
@@ -1496,6 +1896,31 @@ def _check_state_db(home: Path, profile_id: str, private_ids: Sequence[Tuple[str
                     evidence, command, private_ids, hosts)
 
 
+def _check_log_signatures(homes, profile_ids, private_ids, hosts, hermes_version):
+    command = ("emh_check.py", "--checks", "logs.signatures")
+    try:
+        results = scan_logs(
+            list(zip(homes, profile_ids)),
+            private_ids=private_ids,
+            hosts=hosts,
+            hermes_version=hermes_version,
+        )
+    except Exception as exc:
+        results = [_finding(
+            "logs.scan", None, "unknown", "medium", "Hermes log scan",
+            "Log signatures could not be scanned safely ({}).".format(type(exc).__name__),
+            command, private_ids, hosts,
+        )]
+    findings = []
+    for result in results:
+        finding = dict(result)
+        finding["title"] = _safe_text(finding.get("title", ""), private_ids, hosts, 512)
+        finding["evidence"] = _safe_text(finding.get("evidence", ""), private_ids, hosts)
+        finding["provenance"] = {"source": "emh", "command": _command_display(command, private_ids, hosts)}
+        findings.append(finding)
+    return findings
+
+
 def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     root = _root_for_environment()
     names = _profile_names(root, args)
@@ -1659,6 +2084,13 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 findings.append(_finding(native_id, profile_id, status, severity,
                                          "Native " + native_path, evidence, command,
                                          private_ids, hosts, "native:" + native_path))
+
+    if "logs.signatures" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        findings.extend(_check_log_signatures(
+            targeted_homes, targeted_ids, private_ids, hosts, version,
+        ))
 
     report = {
         "schema_version": 1,

@@ -212,6 +212,53 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
             "cron.store_readable", "state.db.presence"}.issubset(ids)
 
 
+def test_check_runs_log_signatures_for_targeted_profiles_and_merges_summary(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    log_dir = home / "profiles" / "northstar" / "logs"
+    log_dir.mkdir()
+    (log_dir / "agent.log").write_text("provider returned HTTP 401 Unauthorized" + chr(10), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"]
+                   if item["id"] == "logs.signature.provider_auth_401")
+    scan = next(item for item in report["findings"] if item["id"] == "logs.scan")
+    assert finding["status"] == "fail"
+    assert finding["provenance"]["source"] == "emh"
+    assert scan["provenance"]["source"] == "emh"
+    assert report["summary"]["counts"]["fail"] == 1
+    assert json.loads(scan["evidence"])["signature_count"] == 1
+    assert result.returncode == 1
+
+
+def test_log_scan_is_offline_read_only_and_does_not_require_hermes(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    log_dir = home / "logs"
+    log_dir.mkdir()
+    (log_dir / "agent.log").write_text("MCP server failed to start" + chr(10), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(tmp_path, home, executable, "--no-hermes-exec", "--checks",
+                       "logs.signatures", "--json")
+
+    after = factory.tree_fingerprint(home)
+    report = json.loads(result.stdout)
+    assert {item["id"] for item in report["findings"]} == {
+        "logs.scan", "logs.signature.mcp_start_failure"
+    }
+    finding = next(item for item in report["findings"] if item["id"] == "logs.signature.mcp_start_failure")
+    assert finding["provenance"]["source"] == "emh"
+    assert report["summary"]["counts"]["fail"] == 1
+    assert before == after
+    assert not (tmp_path / "network-guard" / "network-attempts.log").exists()
+    assert result.returncode == 1
+
+
 def test_real_profile_inventory_uses_ids_and_ignores_strays_warnings_and_prose(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=("default-2",))
@@ -792,6 +839,7 @@ def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path
     result = run_check(tmp_path, home, executable, "--checks", "mcp.servers", "--json")
 
     assert result.returncode == 0, result.stderr
+    assert {item["id"] for item in json.loads(result.stdout)["findings"]} == {"mcp.servers"}
     finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "mcp.servers")
     assert finding["status"] == "warn"
     assert "stdio servers: 1" in finding["evidence"]
@@ -800,6 +848,119 @@ def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path
     assert "emh-nonexistent-command" in finding["evidence"]
     for secret in ("SECRET-ARG", "SECRET-ENV", "SECRET-HEADER", "Authorization"):
         assert secret not in result.stdout
+
+
+def test_scoped_stdlib_yaml_reader_handles_realistic_mcp_and_config_drift(tmp_path, monkeypatch):
+    import builtins
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+    command = Path(sys.executable).as_posix()
+
+    def realistic_config(model_name, binary):
+        endpoint = "https" + "://example.invalid/mcp"
+        return f"""# Unrelated provider data is intentionally rich YAML.
+providers:
+  custom:
+    setup:
+      features: [tools, 'quoted, value']
+      headers: &provider_headers {{X-Header: 'synthetic'}}
+  secondary:
+    headers: *provider_headers
+model:
+  provider: 'openai' # allowlisted key
+  default: '{model_name}'
+toolsets:
+  enabled: [filesystem, 'terminal']
+terminal:
+  backend: local
+memory:
+  provider: sqlite
+approvals:
+  mode: confirm
+delegation:
+  model: small
+mcp_servers: # only this block is inspected for MCP
+  local-one:
+    command: &local_command '{binary}'
+    args: &shared_args ['-m', 'server', 'not-secret-output'] # ignored
+    env: {{API_KEY: 'not-secret-output'}}
+  local-two:
+    command: *local_command
+    args: *shared_args
+    type: stdio
+  remote-http:
+    url: '{endpoint}'
+    transport: streamable-http
+    headers: {{Authorization: 'not-secret-output'}}
+""".replace("\n", "\r\n")
+
+    (home / "config.yaml").write_text(realistic_config("model-alpha", command), encoding="utf-8")
+    profile_home = home / "profiles" / "northstar"
+    (profile_home / "config.yaml").write_text(
+        realistic_config("model-beta", "emh-nonexistent-command"), encoding="utf-8"
+    )
+    module = load_check()
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+    good = module._check_mcp_servers(home, "profile-1", [], [])
+    warning = module._check_mcp_servers(profile_home, "profile-2", [], [])
+    drift = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    assert good["status"] == "pass"
+    assert "stdio servers: 2" in good["evidence"]
+    assert "HTTP servers: 1" in good["evidence"]
+    assert warning["status"] == "warn"
+    assert "unresolved commands: 1" in warning["evidence"]
+    assert drift["status"] == "warn"
+    assert "selected model" in drift["evidence"]
+    assert "model-alpha" not in str((good, warning, drift))
+    assert "not-secret-output" not in str((good, warning, drift))
+
+
+def test_malformed_mcp_servers_block_is_unknown_without_pyyaml(tmp_path, monkeypatch):
+    import builtins
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    malformed = "providers:" + chr(10) + "  irrelevant: [one, two]" + chr(10)
+    malformed += "mcp_servers:" + chr(10) + "  malformed entry" + chr(10)
+    malformed += "    command: python3" + chr(10)
+    (home / "config.yaml").write_text(malformed, encoding="utf-8")
+    module = load_check()
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+
+    finding = module._check_mcp_servers(home, "profile-1", [], [])
+
+    assert finding["status"] == "unknown"
+
+
+def test_mcp_servers_without_config_has_no_entries_not_unknown(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    module = load_check()
+
+    finding = module._check_mcp_servers(home, "profile-1", [], [])
+
+    assert finding["status"] == "pass"
+    assert "stdio servers: 0" in finding["evidence"]
+    assert "HTTP servers: 0" in finding["evidence"]
 
 
 def test_auth_expiry_reports_metadata_only_by_provider(tmp_path):
