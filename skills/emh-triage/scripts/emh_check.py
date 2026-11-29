@@ -1014,7 +1014,9 @@ def _parse_selected_mapping_block(lines, index: int, end: int, parent_indent: in
     if lines[index][2]:
         raise ValueError("YAML indentation uses tabs")
     if lines[index][1].startswith("-"):
-        raise ValueError("targeted YAML block is not a mapping")
+        if strict:
+            raise ValueError("targeted YAML block is not a mapping")
+        return {}, end
     result = {}
     while index < end and lines[index][0] > parent_indent:
         indent, content, has_tab = lines[index]
@@ -1162,13 +1164,79 @@ def _parse_drift_flow_section(raw: str, wanted, anchors):
     return selected
 
 
+def _config_drift_alias_wants(lines, wanted_by_root):
+    alias_wants = {}
+    for indent, content, has_tab in lines:
+        if indent != 0 or has_tab:
+            continue
+        pair = _yaml_mapping_entry(content)
+        if pair is None or pair[0] not in wanted_by_root:
+            continue
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", pair[1].strip())
+        if alias:
+            alias_wants.setdefault(alias.group(1), set()).update(wanted_by_root[pair[0]])
+    return alias_wants
+
+
+def _scoped_yaml_anchors(lines, alias_wants):
+    """Resolve bounded YAML anchors without parsing unrelated configuration values."""
+    anchors = {}
+    for index, (indent, content, has_tab) in enumerate(lines):
+        if has_tab:
+            continue
+        entry = content[2:].strip() if content.startswith("- ") else content
+        try:
+            pair = _yaml_mapping_entry(entry)
+        except ValueError:
+            # Block scalar text and other unrelated sibling values are outside this scoped read.
+            continue
+        if pair is None:
+            continue
+        _, raw_value = pair
+        try:
+            anchor, inline = _yaml_value_anchor(raw_value)
+        except ValueError:
+            continue
+        if not anchor:
+            continue
+        if inline:
+            try:
+                parsed = _yaml_target_scalar(inline, anchors)
+            except (ValueError, TypeError, RecursionError):
+                continue
+        else:
+            end = index + 1
+            while end < len(lines) and lines[end][0] > indent:
+                end += 1
+            if end == index + 1:
+                parsed = None
+            elif anchor in alias_wants:
+                try:
+                    parsed, _ = _parse_selected_mapping_block(
+                        lines, index + 1, end, indent, alias_wants[anchor], anchors,
+                        strict=False,
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    continue
+            else:
+                try:
+                    parsed, _ = _parse_target_node(
+                        lines, index + 1, end, indent, anchors,
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    continue
+        anchors[anchor] = parsed
+    return anchors
+
+
 def _parse_config_drift_stdlib(text: str):
     lines = _scoped_yaml_lines(text)
     wanted_by_root = {}
     for path in CONFIG_DRIFT_PATHS.values():
         wanted_by_root.setdefault(path[0], set()).add(path[1])
     result = {}
-    anchors = {}
+    alias_wants = _config_drift_alias_wants(lines, wanted_by_root)
+    anchors = _scoped_yaml_anchors(lines, alias_wants)
     for root_key, wanted in wanted_by_root.items():
         block = _top_level_block(lines, root_key)
         if block is None:

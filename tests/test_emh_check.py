@@ -540,6 +540,25 @@ def test_emh_redactor_uses_the_breakglass_sanitizer():
     assert all(redactor.redact(sample) == breakglass.redact(sample) for sample in samples)
 
 
+def test_emh_redactor_preserves_log_timestamps_and_redacts_phone_numbers():
+    import importlib.util
+
+    redactor_path = ROOT / "skills/emh-triage/scripts/emh_redact.py"
+    spec = importlib.util.spec_from_file_location("timestamp_emh_redactor", redactor_path)
+    assert spec and spec.loader
+    redactor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redactor)
+
+    sample = "2026-11-23 03:49:37,699; +1 727 555 0100; (727) 555-0100; 727-555-0100"
+    redacted = redactor.redact(sample)
+
+    assert "2026-11-23 03:49:37,699" in redacted
+    assert "+1 727 555 0100" not in redacted
+    assert "(727) 555-0100" not in redacted
+    assert "727-555-0100" not in redacted
+    assert redacted.count("[REDACTED_PHONE]") == 3
+
+
 @pytest.mark.parametrize("view", ["json", "table"])
 def test_seeded_secrets_paths_hosts_and_identifiers_never_escape(tmp_path, view):
     factory = load_factory()
@@ -925,6 +944,100 @@ mcp_servers: # only this block is inspected for MCP
     assert "selected model" in drift["evidence"]
     assert "model-alpha" not in str((good, warning, drift))
     assert "not-secret-output" not in str((good, warning, drift))
+
+
+def test_config_drift_stdlib_matches_pyyaml_for_realistic_anchored_configs(tmp_path, monkeypatch):
+    import builtins
+    import yaml
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    profile_home = home / "profiles" / "northstar"
+    module = load_check()
+
+    def realistic_config(model_name, toolset_name, backend, memory_provider, delegation_model,
+                         provider_name, approval_mode):
+        return f"""# Shape follows Hermes config examples; values are synthetic.
+providers:
+  fixture-provider:
+    models:
+      - name: 'fixture-model'
+        capabilities: [tools, 'quoted, value']
+        options: {{temperature: 0.2, regions: [one, two]}}
+toolset_defaults: &drift_toolsets
+  enabled:
+    - filesystem
+    - '{toolset_name}'
+  extensions:
+    - name: 'fixture-extension'
+      settings: {{flags: [a, b], active: true}}
+  notes: |
+    this unrelated anchored value may contain: colons and # markers
+model:
+  provider: &drift_provider '{provider_name}' # quoted scalar + comment
+  default: '{model_name}'
+  routing:
+    candidates:
+      - name: 'fallback'
+        weights: [1, 2]
+      - {{name: 'secondary', settings: {{enabled: true}}}}
+toolsets: *drift_toolsets
+terminal:
+  cwd: '/work/project # not a comment'
+  backend: '{backend}'
+  environments:
+    - [development, 'quoted, item']
+memory:
+  provider: '{memory_provider}'
+  extensions: {{indexes: [primary, secondary]}}
+approvals:
+  mode: '{approval_mode}'
+  rules:
+    - {{name: 'fixture-rule', actions: [read, write]}}
+delegation:
+  model: '{delegation_model}'
+  fallbacks:
+    - provider: 'fixture-provider'
+      model: 'fixture-small'
+notes: |
+  unrelated block scalar may contain: colons and # markers
+  : this is block text, not an empty YAML mapping key
+  this block text has an unmatched ' quote
+"""
+
+    contents = (
+        realistic_config("fixture-large-a", "terminal", "local", "sqlite", "fixture-small-a",
+                         "fixture-provider-a", "confirm"),
+        realistic_config("fixture-large-b", "browser", "container", "memory-store", "fixture-small-b",
+                         "fixture-provider-b", "review"),
+    )
+    for target_home, content in zip((home, profile_home), contents):
+        (target_home / "config.yaml").write_bytes(content.replace("\n", "\r\n").encode("utf-8"))
+
+    expected = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+    fallback = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    expected_keys = (
+        "model provider", "selected model", "enabled toolsets", "terminal backend",
+        "memory provider", "approval mode", "delegation model",
+    )
+    assert expected["status"] == "warn"
+    assert all(key in expected["evidence"] for key in expected_keys)
+    assert fallback["status"] == expected["status"]
+    assert fallback["evidence"] == expected["evidence"]
 
 
 def test_malformed_mcp_servers_block_is_unknown_without_pyyaml(tmp_path, monkeypatch):
