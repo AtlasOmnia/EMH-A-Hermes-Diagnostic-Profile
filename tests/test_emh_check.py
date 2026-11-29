@@ -923,4 +923,3 @@ def test_gateway_external_mount_finding_uses_allowed_status_on_non_macos(tmp_pat
     assert [item["status"] for item in findings] == ["warn", "unsupported"]
     assert summary["counts"]["warn"] == 1
     assert summary["counts"]["unsupported"] == 1
-
