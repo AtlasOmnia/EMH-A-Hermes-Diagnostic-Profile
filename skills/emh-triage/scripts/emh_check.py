@@ -67,8 +67,7 @@ def _command_argv(executable: Path, arguments: Sequence[str]):
         comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
         if any(char in unsafe for char in comspec):
             raise RunnerError("unsafe command processor path")
-        command = '""{}" {}"'.format(path, " ".join(arguments))
-        return [comspec, "/d", "/s", "/c", command]
+        return [comspec, "/d", "/c", subprocess.list2cmdline([path, *arguments])]
     return [path, *arguments]
 
 
