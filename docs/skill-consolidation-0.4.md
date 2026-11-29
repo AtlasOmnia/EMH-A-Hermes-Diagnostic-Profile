@@ -1,6 +1,6 @@
-# EMH skill consolidation inventory (0.4 work, distribution stays 0.3.1)
+# EMH skill consolidation inventory (0.4 work; integration release 0.4.0)
 
-This inventory records the 18 shipped instruction skills before consolidation and the evidence boundary for the rewrite. The installed Hermes source/help snapshot is v0.23.5. The rewrite keeps six class-level entrypoints; it does not bump the distribution version.
+This inventory records the 18 shipped instruction skills before consolidation and the evidence boundary for the rewrite. The installed Hermes source/help snapshot is v0.23.5. The rewrite keeps six class-level entrypoints. The consolidation change itself did not bump the version; the completed integration release is 0.4.0.
 
 ## Native Hermes coverage relevant to the inventory
 

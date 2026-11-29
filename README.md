@@ -10,7 +10,7 @@ For a plain-language introduction, see [docs/user-guide.md](docs/user-guide.md).
 
 Its purpose is to diagnose, triage, safely repair, verify, and document Hermes Agent failures across profiles, memory, Kanban, plugins, gateways, providers, skills, sessions, tools, CLI/TUI/Desktop, updates, rescue media, and supported environments.
 
-Distribution version: `0.3.1`.
+Distribution version: `0.4.0`.
 
 ## Start here
 
@@ -83,19 +83,32 @@ Start a session with `setup` to use the triage setup reference: it explains opti
 
 ## emh check
 
-The standalone `emh_check.py` runner provides a bounded, machine-readable report. It is stdlib-only and does not require Hermes to import:
+If Hermes is acting unexpectedly, start with a read-only report:
 
 ```bash
-python3 skills/emh-triage/scripts/emh_check.py --json
-python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json
-python3 skills/emh-triage/scripts/emh_check.py --all-profiles --no-hermes-exec --json
+python skills/emh-triage/scripts/emh_check.py --all-profiles
+python skills/emh-triage/scripts/emh_check.py --all-profiles --json
 ```
 
-EMH itself never writes; the Hermes CLI it invokes for version/help discovery maintains its own install lock file (`~/.hermes/installs/<id>/locks/install.lock`). The default run invokes the Hermes CLI for version and capability discovery, and `--all-profiles` also invokes `hermes profile list`; those Hermes-owned invocations may create/update that lock. Use `--no-hermes-exec` to skip every Hermes subprocess and run filesystem-only checks. In that mode, Hermes version, capability, and profile-inventory findings are `unknown` with the skip reason; local skills, cron-store, and state-file checks still run.
+The report checks cross-profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. Default mode is offline and read-only: EMH does not change profiles or contact services. Its Hermes version/help probes may update Hermes's own install lock; add `--no-hermes-exec` to skip all Hermes subprocesses.
 
-EMH does not make network requests, create temporary files, invoke native doctor commands, or open the database during the default checks. It reads `jobs.json` only to validate its structure and count jobs; `state.db` and its WAL are inspected by file metadata only. Profile traversal is limited to the default target unless you explicitly select profiles.
+Treat `warn` and `fail` as items to review. `unknown` and `unsupported` mean EMH could not confirm the result; they do not mean healthy. Make changes only through a finding's `fix_plan`, after explicit approval. EMH does not repair issues automatically.
 
-The opt-in `--native` mode runs Hermes doctor and cron doctor commands for each selected target. Those commands may make network calls and create a transient file; the output includes this disclosure. Native mode does not use `--fix` or `--live`.
+The separate log scanner reads bounded log tails offline and reports redacted signature findings, not raw log lines:
+
+```bash
+python skills/emh-triage/scripts/emh_logscan.py --all-profiles --json
+```
+
+`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, changed, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+
+To schedule it as a no-agent job, copy `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, and `emh_redact.py` into `<HERMES_HOME>/scripts/`, and copy `skills/emh-triage/signatures/log_signatures.json` to `<HERMES_HOME>/signatures/log_signatures.json`. Keep the helper files beside each other and the signature file at that path. Then run:
+
+```bash
+hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local
+```
+
+This runs the script directly without a model call. Check `hermes cron create --help` for the installed options before scheduling. On macOS, keep the script and helper files on the internal disk, not an external volume; the gateway may not be able to read external volumes.
 
 ## Optional scheduled checks: cost and data access
 

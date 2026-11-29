@@ -37,6 +37,24 @@ Don't use for: changing configuration, installing/updating/removing anything, re
 
 Evidence labels are exact: Observed; Reproduced; Confirmed in installed source; Officially documented; Known upstream fix; Hypothesis. Preserve the case labels Complaint; Vitals; Differential diagnosis; Confirmed diagnosis; Treatment; Post-treatment verification; Discharge summary or escalation packet in technical/support detail.
 
+### Cross-profile checks and log signatures
+
+When the operator explicitly requests all profiles, run `python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json`. This adds checks for profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. The default check is offline and read-only; its Hermes version/help probes may update Hermes's own install lock. Use `--no-hermes-exec` to skip those subprocesses, and report skipped or inconclusive results as `unknown`, never as healthy.
+
+For log signatures, run `python3 skills/emh-triage/scripts/emh_logscan.py --all-profiles --json`. It scans bounded log tails offline and returns redacted findings, not raw log lines. `unsupported` and `unknown` mean the result could not be confirmed. Make changes only through a finding's existing `fix_plan`, with explicit approval; do not invent a repair.
+
+### Optional script-only nightly summary
+
+`emh_nightly.py` reports only new, changed, or resolved `warn`/`fail` findings. It stays silent when checks are healthy or unchanged. It is the only EMH component that writes, and its only write is the snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+
+For a no-agent schedule, place `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, and `emh_redact.py` in `<HERMES_HOME>/scripts/`, and `log_signatures.json` in `<HERMES_HOME>/signatures/log_signatures.json`. Keep these files on the internal disk on macOS, not an external volume, because the gateway may not be able to read external volumes. After checking `hermes cron create --help`, create the job with:
+
+```bash
+hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local
+```
+
+This runs the script directly without a model call. In this scheduled form, it uses `<HERMES_HOME>/emh/state`; use `--state-dir` when running the script directly to choose another snapshot folder.
+
 ## Decision tree
 
 - If all requested checks are supported and pass, say only that those checks passed; do not imply the whole profile or fleet is healthy.
@@ -52,7 +70,9 @@ Only present commands that the installed version and current scope support. Defa
 ### Read-only allowlist
 
 - `python3 skills/emh-triage/scripts/emh_check.py --json`
+- `python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json` — only when the operator explicitly scopes the request to all profiles
 - `python3 skills/emh-triage/scripts/emh_check.py --no-hermes-exec --json`
+- `python3 skills/emh-triage/scripts/emh_logscan.py --all-profiles --json` — bounded offline log-signature scan
 - `hermes --version`
 - `hermes status --all`
 - `hermes doctor` only after disclosing its connectivity and transient-file behavior and obtaining consent

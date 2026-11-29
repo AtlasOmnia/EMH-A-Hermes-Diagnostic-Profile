@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 from emh_redact import local_host_identifiers, redact
 from emh_logscan import scan_logs
 
-EMH_VERSION = "0.3.1"
+EMH_VERSION = "0.4.0"
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_MARKER = b"\n[OUTPUT TRUNCATED]"
 COMMAND_TIMEOUT_SECONDS = 15
