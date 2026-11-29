@@ -3,7 +3,6 @@ import importlib.util
 import ipaddress
 import os
 import re
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -741,7 +740,20 @@ def repo_files():
 
 
 def read_text(path: Path) -> str:
-    return decode_bytes(path.read_bytes())
+    return decode_bytes(path.read_bytes()).replace("\r\n", "\n")
+
+
+def git_index_mode(path: Path) -> int:
+    relative = path.relative_to(ROOT).as_posix()
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-s", "--", relative],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    entries = result.stdout.splitlines()
+    assert len(entries) == 1, "expected one tracked index entry for {}".format(relative)
+    return int(entries[0].split(maxsplit=1)[0], 8) & 0o777
 
 
 def load_script(path: Path, name: str):
@@ -750,6 +762,13 @@ def load_script(path: Path, name: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_read_text_normalizes_crlf(tmp_path):
+    path = tmp_path / "windows.md"
+    path.write_bytes(b"---\r\nname: fixture\r\n---\r\nbody\r\n")
+
+    assert read_text(path) == "---\nname: fixture\n---\nbody\n"
 
 
 def test_inventory_includes_untracked_source_files_and_required_payload():
@@ -766,7 +785,7 @@ def test_reviewed_media_has_exact_bytes_mode_and_png_geometry():
     data = path.read_bytes()
 
     assert hashlib.sha256(data).hexdigest() == REVIEWED_MEDIA_SHA256
-    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert git_index_mode(path) == 0o644
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     assert int.from_bytes(data[16:20], "big") == 1254
     assert int.from_bytes(data[20:24], "big") == 1254
@@ -864,4 +883,4 @@ def test_diagnostic_scripts_compile_and_expose_only_read_only_command_vectors():
             check=True,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )
-        assert stat.S_IMODE(target.stat().st_mode) == 0o755
+        assert git_index_mode(target) == 0o755

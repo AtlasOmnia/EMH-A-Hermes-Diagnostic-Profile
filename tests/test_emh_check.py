@@ -1,8 +1,10 @@
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +23,94 @@ def load_factory():
     return module
 
 
+def load_check():
+    script_directory = str(SCRIPT.parent)
+    sys.path.insert(0, script_directory)
+    try:
+        spec = importlib.util.spec_from_file_location("emh_check_under_test", SCRIPT)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(script_directory)
+
+
+def test_factory_builds_a_windows_python_shim_with_cmd_wrapper(tmp_path, monkeypatch):
+    factory = load_factory()
+    monkeypatch.setattr(factory, "os", SimpleNamespace(name="nt"))
+
+    executable = factory.write_fake_hermes(tmp_path / "bin")
+
+    assert executable.name == "hermes.cmd"
+    shim = executable.with_name("hermes_shim.py")
+    assert shim.is_file()
+    wrapper = executable.read_text(encoding="utf-8")
+    assert '"%PYTHON%" "%~dp0hermes_shim.py" %*' in wrapper
+
+
+def test_windows_hermes_discovery_uses_pathext_launcher_names(monkeypatch):
+    module = load_check()
+    calls = []
+
+    def which(name):
+        calls.append(name)
+        return r"C:\Hermes\hermes.cmd" if name == "hermes.cmd" else None
+
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(module.shutil, "which", which)
+
+    executable = module._find_hermes()
+
+    assert str(executable) == r"C:\Hermes\hermes.cmd"
+    assert "hermes.cmd" in calls
+
+
+def test_windows_batch_launcher_uses_cmd_exe_without_shell_true(monkeypatch):
+    module = load_check()
+    executable = Path(r"C:\Program Files\Hermes\hermes.cmd")
+    monkeypatch.setattr(
+        module, "os", SimpleNamespace(name="nt", environ={"COMSPEC": r"C:\Windows\System32\cmd.exe"})
+    )
+
+    command = module._command_argv(executable, ("--version",))
+
+    assert command == (
+        r'C:\Windows\System32\cmd.exe /d /s /c ""C:\Program Files\Hermes\hermes.cmd" --version"'
+    )
+
+
+def test_pathext_discovery_runs_hermes_without_an_explicit_path(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    guard = factory.write_network_guard(tmp_path / "network-guard")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "user-home"),
+        "HERMES_HOME": str(home),
+        "PYTHON": sys.executable,
+        "PATH": str(executable.parent) + os.pathsep + os.environ.get("PATH", ""),
+        "PYTHONPATH": str(guard),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--json"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["hermes"]["version"] == "0.23.5"
+    assert report["hermes"]["path_redacted"]
+
+
 def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True):
     factory = load_factory()
     guard = factory.write_network_guard(tmp_path / "network-guard") if network_guard else None
@@ -29,6 +119,7 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         **os.environ,
         "HOME": "/Users/canary-user",
         "HERMES_HOME": str(home),
+        "PYTHON": sys.executable,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": pythonpath,
     }

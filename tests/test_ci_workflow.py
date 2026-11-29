@@ -16,3 +16,9 @@ def test_ci_workflow_uses_least_privilege_permissions():
         job.get("permissions") is None or job["permissions"] == {"contents": "read"}
         for job in workflow["jobs"].values()
     )
+
+    matrix = workflow["jobs"]["tests"]["strategy"]["matrix"]
+    assert matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
+    assert matrix["python-version"] == ["3.9", "3.12"]
+    assert matrix["exclude"] == [{"os": "ubuntu-latest", "python-version": "3.9"}]
+    assert matrix["include"] == [{"os": "ubuntu-24.04", "python-version": "3.9"}]

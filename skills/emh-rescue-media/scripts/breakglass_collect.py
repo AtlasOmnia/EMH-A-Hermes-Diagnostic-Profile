@@ -303,8 +303,27 @@ def _read_bounded_output(process):
     return text or None
 
 
+def _command_for_subprocess(command):
+    """Build a raw cmd.exe command line for Windows batch launchers."""
+    if os.name != "nt" or os.path.splitext(command[0])[1].lower() not in (".cmd", ".bat"):
+        return command
+    executable, *arguments = command
+    unsafe = set('%!?^&|<>"\r\n')
+    if any(any(char in unsafe for char in value) for value in (executable, *arguments)):
+        raise ValueError("unsafe batch-launcher argument")
+    if any(not value or any(char.isspace() for char in value) for value in arguments):
+        raise ValueError("unsafe batch-launcher argument")
+    comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+    if any(char in unsafe for char in comspec):
+        raise ValueError("unsafe command processor path")
+    return '{} /d /s /c ""{}" {}"'.format(
+        subprocess.list2cmdline([comspec]), executable, " ".join(arguments)
+    )
+
+
 def _run(command):
     try:
+        command = _command_for_subprocess(command)
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -312,7 +331,7 @@ def _run(command):
             shell=False,
             bufsize=0,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return _read_bounded_output(process)
 
@@ -365,7 +384,7 @@ def main():
     args = ap.parse_args()
 
     hermes_path = shutil.which("hermes")
-    profile_output = _run(["hermes", "profile", "list"]) if hermes_path else None
+    profile_output = _run([hermes_path, "profile", "list"]) if hermes_path else None
     profile_data, profile_names = _profile_summary(profile_output)
     user_home = os.environ.get("HOME") or os.path.expanduser("~")
     user_name = os.path.basename(os.path.normpath(user_home))
@@ -385,7 +404,7 @@ def main():
         "disk": _run(["df", "-h"]) if os.name != "nt" else None,
         "hermes": {
             "on_path": hermes_path is not None,
-            "version": _run(["hermes", "--version"]) if hermes_path else None,
+            "version": _run([hermes_path, "--version"]) if hermes_path else None,
             "home": hermes_home,
             "profiles": profile_data,
         },

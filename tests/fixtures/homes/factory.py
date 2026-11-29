@@ -197,11 +197,11 @@ def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases
         "    sys.exit(2)\n"
     )
     if os.name == "nt":
-        py_script = bin_dir / "fake_hermes.py"
+        py_script = bin_dir / "hermes_shim.py"
         py_script.write_text(script, encoding="utf-8")
         executable = bin_dir / "hermes.cmd"
         executable.write_text(
-            '@echo off\r\n"' + sys.executable + '" "' + str(py_script) + '" %*\r\n',
+            '@"%PYTHON%" "%~dp0hermes_shim.py" %*\r\n',
             encoding="utf-8",
         )
     else:

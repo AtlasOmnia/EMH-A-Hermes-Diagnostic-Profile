@@ -55,17 +55,35 @@ class CommandResult:
         self.truncated = truncated
 
 
-def _command_argv(executable: Path, arguments: Sequence[str]) -> List[str]:
-    """Build a shell-free command vector, including Windows batch launchers."""
+def _command_argv(executable: Path, arguments: Sequence[str]):
+    """Build a shell-free command vector or raw cmd.exe command line for batch launchers."""
     path = str(executable)
     if os.name == "nt" and executable.suffix.lower() in (".cmd", ".bat"):
-        unsafe = set("%!?^&|<>\r\n")
+        unsafe = set('%!?^&|<>"\r\n')
         if any(any(char in unsafe for char in value) for value in (path, *arguments)):
             raise RunnerError("unsafe batch-launcher argument")
-        command = subprocess.list2cmdline([path, *arguments])
+        if any(not value or any(char.isspace() for char in value) for value in arguments):
+            raise RunnerError("unsafe batch-launcher argument")
         comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
-        return [comspec, "/d", "/s", "/c", '"' + command + '"']
+        if any(char in unsafe for char in comspec):
+            raise RunnerError("unsafe command processor path")
+        return '{} /d /s /c ""{}" {}"'.format(
+            subprocess.list2cmdline([comspec]), path, " ".join(arguments)
+        )
     return [path, *arguments]
+
+
+def _find_hermes(explicit: Optional[str] = None) -> Optional[Path]:
+    """Resolve an explicit executable or search platform launchers on PATH."""
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        return candidate if candidate.is_file() else None
+    candidates = ("hermes", "hermes.exe", "hermes.cmd", "hermes.bat") if os.name == "nt" else ("hermes",)
+    for candidate_name in candidates:
+        found = shutil.which(candidate_name)
+        if found:
+            return Path(found)
+    return None
 
 
 def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = COMMAND_TIMEOUT_SECONDS,
@@ -634,17 +652,7 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     if args.checks is not None and selected.difference(CHECK_IDS):
         raise RunnerError("unknown check identifier")
 
-    executable = None
-    if args.hermes:
-        candidate = Path(args.hermes).expanduser()
-        if candidate.is_file():
-            executable = candidate
-    else:
-        for candidate_name in ("hermes", "hermes.exe", "hermes.cmd", "hermes.bat"):
-            found = shutil.which(candidate_name)
-            if found:
-                executable = Path(found)
-                break
+    executable = _find_hermes(args.hermes)
 
     version = None
     if not args.no_hermes_exec and executable is not None and "hermes.executable" in selected:
