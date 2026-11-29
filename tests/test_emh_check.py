@@ -166,7 +166,7 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
     }
     if not bytecode:
         env.pop("PYTHONDONTWRITEBYTECODE", None)
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(SCRIPT), "--hermes", str(executable), *arguments],
         cwd=tmp_path,
         env=env,
@@ -175,6 +175,10 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         timeout=45,
         check=False,
     )
+    if os.environ.get("EMH_TEST_DEBUG") == "1":
+        print("\n=== emh_check JSON/stdout ===\n" + result.stdout, flush=True)
+        print("\n=== emh_check stderr ===\n" + result.stderr, file=sys.stderr, flush=True)
+    return result
 
 
 def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
