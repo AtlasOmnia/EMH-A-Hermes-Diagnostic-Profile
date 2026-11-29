@@ -344,10 +344,10 @@ def _list_profile_names(output: str) -> Tuple[set, int, List[str], List[str]]:
 
         profile_cell = columns[header["profile"]].strip()
         profile_cell = re.sub(r"^[^\w]+", "", profile_cell)
-        trailing_id = re.search(r"\(([A-Za-z0-9][A-Za-z0-9_-]{0,63})\)\s*$", profile_cell)
-        if trailing_id:
-            profile_name = trailing_id.group(1)
-            display_name = profile_cell[:trailing_id.start()].strip()
+        profile_id_match = re.search(r"\(([A-Za-z0-9][A-Za-z0-9_-]{0,63})\)", profile_cell)
+        if profile_id_match:
+            profile_name = profile_id_match.group(1)
+            display_name = profile_cell[:profile_id_match.start()].strip()
             if display_name:
                 display_ids[display_name.casefold()] = profile_name
         else:
@@ -429,13 +429,16 @@ def _check_profile_inventory(root: Path, executable: Optional[Path],
                          "Filesystem profile directories could not be enumerated safely.",
                          command, private_ids, hosts)]
     missing_from_hermes = len(local - reported)
-    missing_on_disk = len(reported - local)
+    missing_on_disk_names = reported - local
+    incomplete_not_on_disk = len(missing_on_disk_names & set(incomplete_profiles))
+    missing_on_disk = len(missing_on_disk_names - set(incomplete_profiles))
     status = "pass" if not (missing_from_hermes or missing_on_disk or orphan_count) else "fail"
     evidence = (
         "Filesystem profiles: {}; Hermes reported: {}; missing from Hermes: {}; "
-        "missing on disk: {}; orphan alias count: {}; non-profile directories ignored: {}."
+        "missing on disk: {}; incomplete deletions absent from disk: {}; orphan alias count: {}; "
+        "non-profile directories ignored: {}."
     ).format(len(local), len(reported), missing_from_hermes, missing_on_disk,
-             orphan_count, ignored_directories)
+             incomplete_not_on_disk, orphan_count, ignored_directories)
     findings = [_finding("profiles.inventory", None, status, "info" if status == "pass" else "medium",
                          "Profile inventory", evidence, command, private_ids, hosts)]
 

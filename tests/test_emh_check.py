@@ -150,9 +150,7 @@ def test_deletion_prose_supplies_short_profile_names_and_incomplete_findings(tmp
     listing = "\n".join(
         line for line in lines if not line.strip().startswith(("alpha ", "bravo "))
     ) + "\n"
-    home = factory.build_home(
-        tmp_path / "home", profile_names=("alpha", "bravo", "charlie", "delta")
-    )
+    home = factory.build_home(tmp_path / "home", profile_names=("charlie", "delta"))
     executable = factory.write_fake_hermes(
         tmp_path / "bin",
         names=("default", "alpha", "bravo", "charlie", "delta"),
@@ -165,6 +163,9 @@ def test_deletion_prose_supplies_short_profile_names_and_incomplete_findings(tmp
     findings = report["findings"]
     inventory = next(item for item in findings if item["id"] == "profiles.inventory")
     assert inventory["status"] == "pass"
+    assert "missing from Hermes: 0" in inventory["evidence"]
+    assert "missing on disk: 0" in inventory["evidence"]
+    assert "incomplete deletions absent from disk: 2" in inventory["evidence"]
     incomplete = [item for item in findings if item["id"] == "profiles.delete_incomplete"]
     assert len(incomplete) == 2
     assert {item["status"] for item in incomplete} == {"warn"}

@@ -1,8 +1,8 @@
  Profile          Model                        Gateway      Alias        Distribution
  ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────
- ◆Default (default)  model                        running      —            —
-  Charlie Display (charlie)  model                        running      charlie      —
-  Delta Display (delta)  model                        running      —            —
+ ◆Default (default) model                        running      —            —
+  Charlie Display (charlie) model                        running      charlie      —
+  Delta Display (delta) model                        running      —            —
   alpha           —                            delete incomplete
   bravo           —                            delete incomplete
 
