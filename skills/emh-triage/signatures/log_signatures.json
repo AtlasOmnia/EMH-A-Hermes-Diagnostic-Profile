@@ -59,7 +59,7 @@
     {
       "id": "context_length_exceeded",
       "title": "Request exceeded model context limits",
-      "regex": "\\b(?:context length|maximum context|context window|token limit).{0,48}(?:exceed(?:ed|s)?|too large|maximum)\\b|\\bcontext_length_exceeded\\b",
+      "regex": "\\b(?:context length|maximum context|context window|token limit).{0,48}(?:exceed(?:ed|s)?|too large)\\b|\\bcontext_length_exceeded\\b",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The request exceeded a model or provider input limit; the exact limit can vary by model and route.",
@@ -81,7 +81,7 @@
     {
       "id": "tool_timeout",
       "title": "Tool call timed out",
-      "regex": "\\btool call.{0,40}timed out\\b|\\btool timeout\\b|\\btool execution timed out\\b",
+      "regex": "\\btool call.{0,40}timed out\\b|\\btool execution timed out\\b",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "A tool invocation exceeded its execution budget; this may be a slow tool or an unreachable dependency.",
@@ -114,7 +114,7 @@
     {
       "id": "mcp_connection_closed",
       "title": "MCP connection closed unexpectedly",
-      "regex": "\\bMCP.{0,32}connection closed\\b|\\bConnection closed.{0,32}MCP\\b",
+      "regex": "\\bMCP.{0,32}connection closed.{0,24}(?:unexpectedly|prematurely|before completion|before request)\\b|\\bConnection closed.{0,32}(?:unexpectedly|prematurely).{0,32}MCP\\b",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The MCP transport closed before the server call completed; child stderr may contain the specific cause.",

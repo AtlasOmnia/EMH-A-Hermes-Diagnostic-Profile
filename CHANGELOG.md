@@ -7,7 +7,7 @@ These are the public weekly release notes for EMH. The newest entries are public
 ### Fixed
 
 - Require HTTP/error context for HTTP-status log signatures and strip timestamp prefixes before matching, fixing false positives introduced in 0.4.0.
-- Exclude memory-prefetch timeouts from provider-timeout signatures.
+- Exclude memory-prefetch timeouts from provider-timeout signatures; context-window limits require an actual exceedance, and normal MCP closures or tool-timeout configuration are not reported as incidents.
 - Keep nightly output silent when only counts or evidence change without a finding-status transition.
 - Preserve EMH-owned static check titles/labels and common filenames during host/profile redaction while continuing to redact dynamic evidence.
 - Make the standalone nightly install include its break-glass sanitizer and signature registry dependencies.
