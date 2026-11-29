@@ -4,35 +4,35 @@
     {
       "id": "provider_auth_401",
       "title": "Provider authentication rejected",
-      "regex": "\\b(?:HTTP\\s{1,4})?401\\b|\\b401\\s{1,8}Unauthorized\\b|\\binvalid[ _-]?API[ _-]?key\\b|\\bauthentication\\s{1,8}failed\\b",
+      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}401\\b|\\b401\\s+(?:Unauthorized|Client Error)\\b|\\bAuthenticationError\\b|\\binvalid[ _-]?API[ _-]?key\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "A provider rejected the configured credential or authentication context.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/agent_init.py"
+      "source": "agent/api_error_summary.py"
     },
     {
       "id": "provider_forbidden_403",
       "title": "Provider authorization denied",
-      "regex": "\\b(?:HTTP\\s{1,4})?403\\b|\\b403\\s{1,8}Forbidden\\b|\\bpermission\\s{1,8}denied\\b",
+      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}403\\b|\\b403\\s+(?:Forbidden|Client Error)\\b|\\bPermissionDeniedError\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The provider understood the request but denied access to the account, resource, or workspace.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/agent_init.py"
+      "source": "agent/api_error_summary.py"
     },
     {
       "id": "provider_rate_limit_429",
       "title": "Provider rate limited requests",
-      "regex": "\\b(?:HTTP\\s{1,4})?429\\b|\\bToo\\s{1,4}Many\\s{1,4}Requests\\b|\\brate[ -]?limit(?:ed|ing)?\\b",
+      "regex": "(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}429\\b|\\b429\\s+(?:Too\\s+Many\\s+Requests|Client Error)\\b|\\bRateLimitError\\b|\\brate_limit_exceeded\\b|\\brate limit (?:exceeded|reached|hit)\\b)",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The provider is throttling requests; the limit may be per model, credential, or time window.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/credential_pool_model_cooldowns.py"
+      "source": "agent/turn_recovery.py"
     },
     {
       "id": "provider_quota_exhausted",
@@ -70,13 +70,13 @@
     {
       "id": "provider_timeout",
       "title": "Provider request timed out",
-      "regex": "\\b(?:APITimeoutError|ConnectTimeout|ReadTimeout)\\b|\\bprovider.{0,32}timed out\\b|\\brequest timed out\\b",
+      "regex": "\\b(?:APITimeoutError|ConnectTimeout|ReadTimeout)\\b|\\b(?:connection to the provider timed out|request timed out waiting for the provider to respond)\\b",
       "severity": "medium",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The provider connection or response exceeded its configured time budget.",
       "fix_plan": null,
       "docs": null,
-      "source": "providers/base.py"
+      "source": "agent/timeout_error_summary.py"
     },
     {
       "id": "tool_timeout",
@@ -180,7 +180,7 @@
     {
       "id": "gateway_telegram_auth",
       "title": "Telegram gateway authentication failed",
-      "regex": "\\bTelegram.{0,48}(?:401|unauthorized|invalid token|authentication failed)\\b",
+      "regex": "\\bTelegram.{0,48}(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}401\\b|\\b401\\s+Unauthorized\\b|\\bunauthorized\\b|\\binvalid token\\b|\\bauthentication failed\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The Telegram gateway rejected its bot credential or authentication request.",
@@ -191,7 +191,7 @@
     {
       "id": "gateway_discord_auth",
       "title": "Discord gateway authentication failed",
-      "regex": "\\bDiscord.{0,48}(?:401|403|unauthorized|invalid token|authentication failed)\\b",
+      "regex": "\\bDiscord.{0,48}(?:\\b(?:HTTP|status(?:_code)?|error[_ ]?code|code)[:= ]{1,3}(?:401|403)\\b|\\b401\\s+Unauthorized\\b|\\b403\\s+Forbidden\\b|\\bunauthorized\\b|\\binvalid token\\b|\\bauthentication failed\\b)",
       "severity": "high",
       "applies_to": ["*.log", "*.log.[0-9]*"],
       "explanation": "The Discord gateway rejected its bot credential or authentication request.",

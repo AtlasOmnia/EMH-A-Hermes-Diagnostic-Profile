@@ -253,6 +253,8 @@ def _redact_host_token(match):
     host = match.group("host").casefold()
     if host in {"state.db", "state.db-wal", "jobs.json", "skill.md"}:
         return match.group(0)
+    if host.count(".") == 1 and re.search(r"\.(?:json|yaml|yml|db|log|md|py|toml|txt|sqlite)$", host):
+        return match.group(0)
     if any(host == suffix or host.endswith("." + suffix) for suffix in _PUBLIC_HOST_SUFFIXES):
         return match.group(0)
     return "[REDACTED_HOST]"

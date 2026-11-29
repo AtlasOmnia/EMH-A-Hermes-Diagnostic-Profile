@@ -19,13 +19,25 @@ REGISTRY = ROOT / "skills/emh-triage/signatures/log_signatures.json"
 
 
 SIGNATURE_CASES = {
-    "provider_auth_401": ("provider returned HTTP 401 Unauthorized", "provider returned HTTP 400 Unauthorized"),
-    "provider_forbidden_403": ("provider returned 403 Forbidden", "provider returned 404 Forbidden"),
-    "provider_rate_limit_429": ("provider HTTP 429 Too Many Requests", "provider HTTP 409 request completed"),
+    "provider_auth_401": (
+        "API call failed (attempt 1/3, not retryable) error_type=AuthenticationError summary=HTTP 401: invalid API key",
+        "2026-11-29 15:49:29,401 INFO ... registered dashboard-auth provider",
+    ),
+    "provider_forbidden_403": (
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
+        "2026-11-29 15:46:49,403 INFO ... tool chrome_dom_snapshot completed",
+    ),
+    "provider_rate_limit_429": (
+        "API call failed (attempt 1/3) error_type=RateLimitError summary=HTTP 429: rate limit exceeded",
+        "2026-11-29 16:20:13,429 INFO Plugin ... registered image_gen provider",
+    ),
     "provider_quota_exhausted": ("insufficient_quota: provider quota exceeded", "provider quota available"),
     "model_not_found": ("The requested model was not found", "The requested model was found"),
     "context_length_exceeded": ("maximum context length exceeded for request", "maximum context length available for request"),
-    "provider_timeout": ("Provider request timed out after 30 seconds", "Provider request completed after 30 seconds"),
+    "provider_timeout": (
+        "API call failed (attempt 1/3) error_type=APITimeoutError summary=Request timed out waiting for the provider to respond",
+        "Memory provider 'mnemosyne' prefetch timed out",
+    ),
     "tool_timeout": ("Tool call timed out after 30 seconds", "Tool call completed after 30 seconds"),
     "delegation_failure": ("Subagent delegation failed: timed out", "Subagent delegation completed successfully"),
     "mcp_start_failure": ("MCP server failed to start", "MCP server started"),
@@ -35,8 +47,8 @@ SIGNATURE_CASES = {
     "skill_load_failure": ("Failed to parse skill file: invalid YAML", "Parsed skill file: valid YAML"),
     "cron_delivery_failure": ("Job 'daily' delivery error: target unavailable", "Job 'daily' delivery succeeded: target unavailable"),
     "cron_run_failure": ("Cron job execution failed", "Cron job execution completed"),
-    "gateway_telegram_auth": ("Telegram bot HTTP 401: invalid token", "Telegram bot HTTP 200: authentication accepted"),
-    "gateway_discord_auth": ("Discord bot HTTP 401: unauthorized", "Discord bot HTTP 200: authentication accepted"),
+    "gateway_telegram_auth": ("Telegram bot HTTP 401: invalid token", "Telegram update id 401 processed"),
+    "gateway_discord_auth": ("Discord bot HTTP 401: unauthorized", "Discord heartbeat sequence 403 completed"),
     "sqlite_locked": ("sqlite3.OperationalError: database is locked", "sqlite3.OperationalError: database is open"),
     "sqlite_io_error": ("SQLite error: disk I/O error", "SQLite error: disk I/O recovered"),
     "filesystem_permission_tcc": ("macOS TCC: Operation not permitted", "macOS TCC: Operation permitted"),
@@ -141,6 +153,47 @@ def test_every_registry_regex_is_bounded_on_a_64k_adversarial_line():
         matcher.search(adversarial)
         elapsed = time.perf_counter() - started
         assert elapsed < 0.05, "{} took {:.3f}s".format(signature["id"], elapsed)
+
+
+def test_scanner_requires_http_error_context_and_skips_prefetch_timeouts(tmp_path):
+    scanner = load_scanner()
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    path = logs / "agent.log"
+    negatives = [
+        "2026-11-29 15:49:29,401 INFO ... registered dashboard-auth provider",
+        "2026-11-29 15:46:49,403 INFO ... tool chrome_dom_snapshot completed",
+        "2026-11-29 16:20:13,429 INFO Plugin ... registered image_gen provider",
+        "2026-11-29 16:20:14,430 INFO Plugin rate-limit configuration loaded",
+        "Memory provider 'mnemosyne' prefetch timed out",
+    ]
+    path.write_text("\n".join(negatives) + "\n", encoding="utf-8")
+
+    false_positive_findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    false_positive_ids = {item["id"] for item in false_positive_findings}
+    assert not false_positive_ids.intersection({
+        "logs.signature.provider_auth_401",
+        "logs.signature.provider_forbidden_403",
+        "logs.signature.provider_rate_limit_429",
+        "logs.signature.provider_timeout",
+    })
+
+    positives = [
+        "API call failed (attempt 1/3, not retryable) error_type=AuthenticationError summary=HTTP 401: invalid API key",
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
+        "API call failed (attempt 1/3) error_type=RateLimitError summary=HTTP 429: rate limit exceeded",
+        "API call failed (attempt 1/3) error_type=APITimeoutError summary=Request timed out waiting for the provider to respond",
+    ]
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\n".join(positives) + "\n")
+    findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    for signature_id in (
+        "provider_auth_401", "provider_forbidden_403", "provider_rate_limit_429", "provider_timeout",
+    ):
+        finding = next(item for item in findings if item["id"] == "logs.signature." + signature_id)
+        assert json.loads(finding["evidence"])["count"] == 1
+
 
 
 def test_scanner_counts_matches_and_redacts_bounded_samples(tmp_path):
@@ -267,6 +320,84 @@ def test_emh_check_registers_logs_signatures_id():
     assert "logs.signatures" in checker.CHECK_IDS
 
 
+def test_nightly_digest_ignores_count_and_evidence_only_changes():
+    nightly = load_nightly()
+    previous = {
+        "logs.signature.provider_forbidden_403\x1f": {
+            "id": "logs.signature.provider_forbidden_403",
+            "profile": None,
+            "status": "fail",
+            "severity": "high",
+            "title": "Provider authorization denied",
+            "evidence": '{"count":94,"samples":["old evidence"]}',
+        },
+    }
+    current = {
+        "logs.signature.provider_forbidden_403\x1f": {
+            "id": "logs.signature.provider_forbidden_403",
+            "profile": None,
+            "status": "fail",
+            "severity": "high",
+            "title": "Provider authorization denied",
+            "evidence": '{"count":92,"samples":["new evidence"]}',
+        },
+    }
+
+    new, worsened, resolved, _next_snapshot = nightly._compare(previous, current, preserve_missing=False)
+
+    assert new == []
+    assert worsened == []
+    assert resolved == []
+    assert nightly._digest(new, worsened, resolved) == ""
+
+
+
+def test_nightly_reports_new_worsened_and_resolved_status_transitions_only():
+    nightly = load_nightly()
+    previous = {
+        "pass-to-info\\x1f": {"id": "pass-to-info", "profile": None, "status": "pass", "severity": "info", "title": "A", "evidence": ""},
+        "info-to-unknown\\x1f": {"id": "info-to-unknown", "profile": None, "status": "info", "severity": "info", "title": "B", "evidence": ""},
+        "unknown-to-warn\\x1f": {"id": "unknown-to-warn", "profile": None, "status": "unknown", "severity": "medium", "title": "C", "evidence": ""},
+        "same-rank\\x1f": {"id": "same-rank", "profile": None, "status": "unknown", "severity": "info", "title": "D", "evidence": "old"},
+        "stable-fail\\x1f": {"id": "stable-fail", "profile": None, "status": "fail", "severity": "high", "title": "E", "evidence": "old count"},
+        "resolved-pass\\x1f": {"id": "resolved-pass", "profile": None, "status": "warn", "severity": "medium", "title": "F", "evidence": ""},
+        "resolved-absent\\x1f": {"id": "resolved-absent", "profile": None, "status": "fail", "severity": "high", "title": "G", "evidence": ""},
+    }
+    current = {
+        "pass-to-info\\x1f": {"id": "pass-to-info", "profile": None, "status": "info", "severity": "info", "title": "A", "evidence": ""},
+        "info-to-unknown\\x1f": {"id": "info-to-unknown", "profile": None, "status": "unknown", "severity": "info", "title": "B", "evidence": ""},
+        "unknown-to-warn\\x1f": {"id": "unknown-to-warn", "profile": None, "status": "warn", "severity": "medium", "title": "C", "evidence": ""},
+        "same-rank\\x1f": {"id": "same-rank", "profile": None, "status": "unsupported", "severity": "info", "title": "D", "evidence": "new"},
+        "stable-fail\\x1f": {"id": "stable-fail", "profile": None, "status": "fail", "severity": "high", "title": "E", "evidence": "new count"},
+        "resolved-pass\\x1f": {"id": "resolved-pass", "profile": None, "status": "pass", "severity": "info", "title": "F", "evidence": ""},
+        "new-warn\\x1f": {"id": "new-warn", "profile": None, "status": "warn", "severity": "medium", "title": "H", "evidence": ""},
+    }
+
+    new, worsened, resolved, _next_snapshot = nightly._compare(previous, current, preserve_missing=False)
+
+    assert {item["id"] for item in new} == {"new-warn"}
+    assert {item["id"] for item in worsened} == {"pass-to-info", "info-to-unknown", "unknown-to-warn"}
+    assert {item["id"] for item in resolved} == {"resolved-pass", "resolved-absent"}
+
+
+
+def test_nightly_preserves_static_check_title_for_common_word_profile():
+    nightly = load_nightly()
+    finding = {
+        "id": "cron.job_health",
+        "profile": None,
+        "status": "fail",
+        "title": "Cron job health",
+        "evidence": "auth.json present",
+    }
+
+    rendered = nightly._render_item("WORSENED", finding, [("health", "[REDACTED_PROFILE]")], ())
+
+    assert "Cron job health" in rendered
+    assert "auth.json present" in rendered
+
+
+
 def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -281,7 +412,7 @@ def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path)
     assert (state / "snapshot.json").is_file()
 
 
-def test_nightly_reports_new_changed_and_resolved_findings_and_only_writes_state_dir(tmp_path):
+def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_state_dir(tmp_path):
     home = tmp_path / "home"
     logs = home / "logs"
     logs.mkdir(parents=True)
@@ -319,8 +450,7 @@ def test_nightly_reports_new_changed_and_resolved_findings_and_only_writes_state
         stream.write("MCP server failed to start second occurrence\n")
     changed = run_nightly(home, state)
     assert changed.returncode == 0, changed.stderr
-    assert "Changed findings" in changed.stdout
-    assert "logs.signature.mcp_start_failure" in changed.stdout
+    assert changed.stdout == ""
     stable = run_nightly(home, state)
     assert stable.returncode == 0, stable.stderr
     assert stable.stdout == ""

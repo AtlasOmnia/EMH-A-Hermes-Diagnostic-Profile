@@ -34,6 +34,9 @@ TIMESTAMP = re.compile(
     r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?"
     r"(?:Z|[+-][0-9]{2}:?[0-9]{2})?)"
 )
+TIMESTAMP_PREFIX = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[,.]\d{3}\s*"
+)
 IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 
 
@@ -283,9 +286,10 @@ def _consume_tail(
             timestamp = _parse_timestamp(line)
             if timestamp is not None and timestamp < cutoff:
                 continue
+            matching_line = TIMESTAMP_PREFIX.sub("", line, count=1)
             for signature in file_signatures:
                 matcher = signature["_matcher"]
-                if not matcher.search(line):
+                if not matcher.search(matching_line):
                     continue
                 sig_id = str(signature["id"])
                 state = accumulators[sig_id]

@@ -613,6 +613,19 @@ def test_short_profile_names_are_redacted_only_as_whole_tokens():
     assert breakglass.redact(path, private_ids) == redacted_path
 
 
+def test_static_check_title_and_known_filename_survive_redaction():
+    module = load_check()
+
+    finding = module._finding(
+        "cron.job_health", "profile-1", "pass", "info", "Cron job health", "auth.json present",
+        ("stat", "cron/jobs.json"), (("health", "[REDACTED_PROFILE]"),), (),
+    )
+
+    assert finding["title"] == "Cron job health"
+    assert finding["evidence"] == "auth.json present"
+
+
+
 def test_runner_does_not_create_bytecode_when_environment_allows_it(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())

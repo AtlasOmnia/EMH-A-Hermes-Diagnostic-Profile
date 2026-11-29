@@ -314,7 +314,7 @@ def _finding(check_id: str, profile: Optional[str], status: str, severity: str, 
         "profile": profile,
         "status": status,
         "severity": severity,
-        "title": _safe_text(title, private_ids, hosts, 512),
+        "title": str(title),
         "evidence": _safe_text(evidence, private_ids, hosts),
         "provenance": {
             "source": source,
