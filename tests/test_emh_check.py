@@ -46,6 +46,9 @@ def test_factory_builds_a_windows_python_shim_with_cmd_wrapper(tmp_path, monkeyp
     assert executable.name == "hermes.cmd"
     shim = executable.with_name("hermes_shim.py")
     assert shim.is_file()
+    shim_source = shim.read_text(encoding="utf-8")
+    assert shim_source.startswith("# -*- coding: utf-8 -*-\n")
+    compile(shim_source, str(shim), "exec")
     wrapper = executable.read_text(encoding="utf-8")
     assert '"%PYTHON%" "%~dp0hermes_shim.py" %*' in wrapper
 

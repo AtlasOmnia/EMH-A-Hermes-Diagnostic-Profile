@@ -162,7 +162,9 @@ def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases
         "all_calls_path": str(all_calls_path) if all_calls_path else None,
         "sleep_seconds": sleep_seconds,
     }
+    # The embedded profile listing can contain Unicode glyphs; declare source encoding.
     script = (
+        "# -*- coding: utf-8 -*-\n"
         "import json, sys, time\n"
         "DATA = " + repr(embedded) + "\n"
         "args = sys.argv[1:]\n"

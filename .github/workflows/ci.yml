@@ -34,12 +34,3 @@ jobs:
         run: python -m pip install pytest pyyaml
       - name: Run test suite
         run: python -m pytest tests/ -q -p no:cacheprovider
-      - name: Diagnose Windows Python 3.9 Hermes shim failure
-        if: failure() && matrix.os == 'windows-latest' && matrix.python-version == '3.9'
-        env:
-          EMH_TEST_DEBUG: "1"
-        shell: pwsh
-        run: |
-          python -c "import os, runpy, subprocess, sys, tempfile; from pathlib import Path; sys.path.insert(0, str(Path('skills/emh-triage/scripts').resolve())); factory=runpy.run_path('tests/fixtures/homes/factory.py'); checker=runpy.run_path('skills/emh-triage/scripts/emh_check.py'); executable=factory['write_fake_hermes'](Path(tempfile.mkdtemp())/'bin', names=('default',)); argv=checker['_command_argv'](executable, ('--version',)); env={**os.environ, 'PYTHON':sys.executable}; result=subprocess.run(argv, capture_output=True, text=True, env=env, check=False); print('argv='+repr(argv)); print('returncode='+repr(result.returncode)); print('stdout='+repr(result.stdout)); print('stderr='+repr(result.stderr))"
-          python -m pytest tests/test_emh_check.py -q -p no:cacheprovider -k "default_json_run or renamed_profile_list" -vv -s
-          exit $LASTEXITCODE
