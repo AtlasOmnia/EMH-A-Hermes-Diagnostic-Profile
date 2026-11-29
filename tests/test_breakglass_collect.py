@@ -35,6 +35,33 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def test_breakglass_hermes_calls_receive_utf8_environment(monkeypatch):
+    collector = load_collector()
+    monkeypatch.setattr(
+        collector.shutil, "which", lambda name: "/fake/hermes" if name == "hermes" else None
+    )
+    calls = []
+
+    def fake_run(command, *, env=None):
+        calls.append((command, env))
+        if command[0] == "/fake/hermes":
+            return "default" if command[-2:] == ["profile", "list"] else "Hermes v0.23.5"
+        return None
+
+    monkeypatch.setattr(collector, "_run", fake_run)
+    monkeypatch.setattr(collector.sys, "argv", [str(COLLECTOR)])
+    original_environment = dict(os.environ)
+
+    assert collector.main() == 0
+
+    hermes_calls = [(command, env) for command, env in calls if command[0] == "/fake/hermes"]
+    assert len(hermes_calls) == 2
+    assert all(env["PYTHONIOENCODING"] == "utf-8" for _, env in hermes_calls)
+    assert all(env["PYTHONUTF8"] == "1" for _, env in hermes_calls)
+    assert all(env is not os.environ for _, env in hermes_calls)
+    assert dict(os.environ) == original_environment
+
+
 def test_breakglass_empty_subprocess_output_is_none():
     collector = load_collector()
 

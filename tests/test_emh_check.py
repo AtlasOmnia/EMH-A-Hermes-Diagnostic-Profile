@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -118,6 +119,36 @@ def test_pathext_discovery_runs_hermes_without_an_explicit_path(tmp_path):
     report = json.loads(result.stdout)
     assert report["hermes"]["version"] == "0.23.5"
     assert report["hermes"]["path_redacted"]
+
+
+def test_run_bounded_forces_utf8_python_io_without_mutating_input_env(monkeypatch):
+    module = load_check()
+    supplied_env = {**os.environ, "PYTHONIOENCODING": "latin-1", "PYTHONUTF8": "0"}
+    original_env = dict(supplied_env)
+    observed = {}
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"captured")
+            self.returncode = None
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+    def fake_popen(command, **kwargs):
+        observed.update(kwargs)
+        return FakeProcess()
+
+    monkeypatch.setattr(module.subprocess, "Popen", fake_popen)
+
+    result = module.run_bounded(Path("hermes"), ("profile", "list"), env=supplied_env)
+
+    assert result.returncode == 0
+    assert result.output == "captured"
+    assert observed["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert observed["env"]["PYTHONUTF8"] == "1"
+    assert supplied_env == original_env
 
 
 def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True):

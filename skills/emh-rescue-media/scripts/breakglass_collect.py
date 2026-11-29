@@ -321,7 +321,15 @@ def _command_for_subprocess(command):
     )
 
 
-def _run(command):
+def _hermes_environment():
+    """Return a child-only environment that keeps Hermes Python output UTF-8."""
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
+def _run(command, *, env=None):
     try:
         command = _command_for_subprocess(command)
         process = subprocess.Popen(
@@ -330,6 +338,7 @@ def _run(command):
             stderr=subprocess.STDOUT,
             shell=False,
             bufsize=0,
+            env=env,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -384,7 +393,9 @@ def main():
     args = ap.parse_args()
 
     hermes_path = shutil.which("hermes")
-    profile_output = _run([hermes_path, "profile", "list"]) if hermes_path else None
+    profile_output = (
+        _run([hermes_path, "profile", "list"], env=_hermes_environment()) if hermes_path else None
+    )
     profile_data, profile_names = _profile_summary(profile_output)
     user_home = os.environ.get("HOME") or os.path.expanduser("~")
     user_name = os.path.basename(os.path.normpath(user_home))
@@ -404,7 +415,9 @@ def main():
         "disk": _run(["df", "-h"]) if os.name != "nt" else None,
         "hermes": {
             "on_path": hermes_path is not None,
-            "version": _run([hermes_path, "--version"]) if hermes_path else None,
+            "version": (
+                _run([hermes_path, "--version"], env=_hermes_environment()) if hermes_path else None
+            ),
             "home": hermes_home,
             "profiles": profile_data,
         },

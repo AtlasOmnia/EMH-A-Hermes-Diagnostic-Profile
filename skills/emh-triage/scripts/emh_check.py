@@ -88,6 +88,9 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
                 env: Optional[Dict[str, str]] = None) -> CommandResult:
     """Run one fixed argument vector with a time and 64-KiB captured-output bound."""
     command = _command_argv(executable, arguments)
+    child_env = dict(os.environ if env is None else env)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    child_env["PYTHONUTF8"] = "1"
     try:
         process = subprocess.Popen(
             command,
@@ -95,7 +98,7 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
             stderr=subprocess.STDOUT,
             shell=False,
             bufsize=0,
-            env=env,
+            env=child_env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return CommandResult(type(exc).__name__, None, False, False)
