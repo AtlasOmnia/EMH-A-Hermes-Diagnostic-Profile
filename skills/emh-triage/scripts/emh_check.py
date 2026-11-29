@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 
 from emh_redact import local_host_identifiers, redact
 
-EMH_VERSION = "0.3.0"
+EMH_VERSION = "0.3.1"
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_MARKER = b"\n[OUTPUT TRUNCATED]"
 COMMAND_TIMEOUT_SECONDS = 15
@@ -55,23 +55,44 @@ class CommandResult:
         self.truncated = truncated
 
 
-def _command_argv(executable: Path, arguments: Sequence[str]) -> List[str]:
-    """Build a shell-free command vector, including Windows batch launchers."""
+def _command_argv(executable: Path, arguments: Sequence[str]):
+    """Build a shell-free command vector or raw cmd.exe command line for batch launchers."""
     path = str(executable)
     if os.name == "nt" and executable.suffix.lower() in (".cmd", ".bat"):
-        unsafe = set("%!?^&|<>\r\n")
+        unsafe = set('%!?^&|<>"\r\n')
         if any(any(char in unsafe for char in value) for value in (path, *arguments)):
             raise RunnerError("unsafe batch-launcher argument")
-        command = subprocess.list2cmdline([path, *arguments])
+        if any(not value or any(char.isspace() for char in value) for value in arguments):
+            raise RunnerError("unsafe batch-launcher argument")
         comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
-        return [comspec, "/d", "/s", "/c", '"' + command + '"']
+        if any(char in unsafe for char in comspec):
+            raise RunnerError("unsafe command processor path")
+        command_line = subprocess.list2cmdline([path, *arguments])
+        command_line = "set PYTHONIOENCODING=utf-8&&set PYTHONUTF8=1&&" + command_line
+        return [comspec, "/d", "/s", "/c", command_line]
     return [path, *arguments]
+
+
+def _find_hermes(explicit: Optional[str] = None) -> Optional[Path]:
+    """Resolve an explicit executable or search platform launchers on PATH."""
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        return candidate if candidate.is_file() else None
+    candidates = ("hermes", "hermes.exe", "hermes.cmd", "hermes.bat") if os.name == "nt" else ("hermes",)
+    for candidate_name in candidates:
+        found = shutil.which(candidate_name)
+        if found:
+            return Path(found)
+    return None
 
 
 def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = COMMAND_TIMEOUT_SECONDS,
                 env: Optional[Dict[str, str]] = None) -> CommandResult:
     """Run one fixed argument vector with a time and 64-KiB captured-output bound."""
     command = _command_argv(executable, arguments)
+    child_env = dict(os.environ if env is None else env)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    child_env["PYTHONUTF8"] = "1"
     try:
         process = subprocess.Popen(
             command,
@@ -79,7 +100,7 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
             stderr=subprocess.STDOUT,
             shell=False,
             bufsize=0,
-            env=env,
+            env=child_env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return CommandResult(type(exc).__name__, None, False, False)
@@ -634,17 +655,7 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     if args.checks is not None and selected.difference(CHECK_IDS):
         raise RunnerError("unknown check identifier")
 
-    executable = None
-    if args.hermes:
-        candidate = Path(args.hermes).expanduser()
-        if candidate.is_file():
-            executable = candidate
-    else:
-        for candidate_name in ("hermes", "hermes.exe", "hermes.cmd", "hermes.bat"):
-            found = shutil.which(candidate_name)
-            if found:
-                executable = Path(found)
-                break
+    executable = _find_hermes(args.hermes)
 
     version = None
     if not args.no_hermes_exec and executable is not None and "hermes.executable" in selected:

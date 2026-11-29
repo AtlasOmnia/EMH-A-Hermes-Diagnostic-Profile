@@ -37,6 +37,10 @@ _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _PHONE = re.compile(r"(?<!\w)\+?[\d ()\-]{10,25}(?!\w)")
 _EMAIL = re.compile(r"(?i)(?<![\w@])([\w.+-]+@[\w.-]+\.[a-z]{2,})(?![\w@])")
 _URL_TOKEN = re.compile(r'''(?i)\bhttps?://[^\s<>'"`,;)}]+''')
+_URI_SCHEME = re.compile(r"(?i)(?<![A-Za-z0-9.+-])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://")
+_URI_HOME_PATH = re.compile(
+    r"(?i)(?:^|[\\/])(?:Users|home)[\\/]+[^\\/?#\s]+|(?:^|[\\/])[A-Za-z]:[\\/]+Users[\\/]+[^\\/?#\s]+"
+)
 _PUBLIC_HOST_SUFFIXES = ("github.com", "nousresearch.com", "raw.githubusercontent.com")
 _HOST_TOKEN = re.compile(
     r"(?i)(?<![A-Za-z0-9_.-])(?P<host>(?:[A-Za-z0-9_-]+\.)+[A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-])"
@@ -48,7 +52,7 @@ _IPV6_TOKEN = re.compile(
     r"(?<![A-Za-z0-9:])(?P<address>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9:])"
 )
 _PATH_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9:/\.\-\]])(?<!]/)(?<!]\\)(?P<path>(?:[A-Za-z]:[\\/]+|\\\\|//|~/|\$HOME[\\/]|%USERPROFILE%[\\/]|/|\.\.?[\\/]|[A-Za-z0-9_.-]+[\\/])[^\s<>'\"`,;\)\]}]+)"
+    r"(?<![A-Za-z0-9:/\.\-])(?<!]/)(?<!]\\\\)(?P<path>(?:[A-Za-z]:[\\/]+|\\\\|//|~/|\$HOME[\\/]|%USERPROFILE%[\\/]|/|\.\.?[\\/]|[A-Za-z0-9_.-]+[\\/])(?:[^ \t\r\n<>'\"`,;)\]}]| (?![ \t\r\n]))+)"
 )
 _CREDENTIAL = re.compile(
     r"(?<![A-Za-z0-9])(?:"
@@ -155,6 +159,44 @@ def _redact_assignments(text):
     return "".join(output)
 
 
+def _uri_end(text, start):
+    end = start
+    while end < len(text):
+        character = text[end]
+        if character in "<>`;,)}]" or ord(character) in (34, 39):
+            break
+        if character in " \t\r\n":
+            whitespace_end = end + 1
+            while whitespace_end < len(text) and text[whitespace_end].isspace():
+                whitespace_end += 1
+            if whitespace_end - end >= 2 or text[end] != " ":
+                break
+            end += 1
+            continue
+        end += 1
+    return end
+
+
+def _redact_uri_paths(text):
+    output = []
+    cursor = 0
+    for match in _URI_SCHEME.finditer(text):
+        if match.start() < cursor:
+            continue
+        end = _uri_end(text, match.end())
+        if end <= match.end():
+            continue
+        uri = text[match.start():end]
+        output.append(text[cursor:match.start()])
+        if match.group("scheme").casefold() == "file" or _URI_HOME_PATH.search(uri):
+            output.append("[REDACTED_PATH]")
+        else:
+            output.append(uri)
+        cursor = end
+    output.append(text[cursor:])
+    return "".join(output)
+
+
 def _is_official_url(url):
     try:
         parsed = urlsplit(url)
@@ -228,6 +270,7 @@ def _redact_local_hostnames(text, identifiers):
 def redact(value, private_identifiers=(), host_identifiers=()):
     """Redact secrets, local identifiers, private URLs, and paths in text."""
     text = "" if value is None else str(value)
+    text = _redact_uri_paths(text)
     text = _URL_TOKEN.sub(lambda match: match.group(0) if _is_official_url(match.group(0)) else "[REDACTED_URL]", text)
     text = _BEARER.sub("Bearer [REDACTED]", text)
     text = _redact_assignments(text)
@@ -303,18 +346,58 @@ def _read_bounded_output(process):
     return text or None
 
 
-def _run(command):
+def _command_for_subprocess(command):
+    """Build a raw cmd.exe command line for Windows batch launchers."""
+    if os.name != "nt" or os.path.splitext(command[0])[1].lower() not in (".cmd", ".bat"):
+        return command
+    executable, *arguments = command
+    unsafe = set('%!?^&|<>"\r\n')
+    if any(any(char in unsafe for char in value) for value in (executable, *arguments)):
+        raise ValueError("unsafe batch-launcher argument")
+    if any(not value or any(char.isspace() for char in value) for value in arguments):
+        raise ValueError("unsafe batch-launcher argument")
+    comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+    if any(char in unsafe for char in comspec):
+        raise ValueError("unsafe command processor path")
+    return '{} /d /s /c "set PYTHONIOENCODING=utf-8&&set PYTHONUTF8=1&&"{}" {}"'.format(
+        subprocess.list2cmdline([comspec]), executable, " ".join(arguments)
+    )
+
+
+def _hermes_environment():
+    """Return a child-only environment that keeps Hermes Python output UTF-8."""
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
+def _run(command, *, env=None):
     try:
+        command = _command_for_subprocess(command)
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             shell=False,
             bufsize=0,
+            env=env,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return _read_bounded_output(process)
+
+
+def _disk_usage_summary(hermes_home, home):
+    usage_path = hermes_home if os.path.exists(hermes_home) else home
+    usage = shutil.disk_usage(usage_path)
+    percent_used = round(usage.used / usage.total * 100, 1) if usage.total else 0.0
+    return {
+        "total_bytes": usage.total,
+        "used_bytes": usage.used,
+        "free_bytes": usage.free,
+        "percent_used": percent_used,
+    }
 
 
 def _profile_summary(output):
@@ -365,7 +448,9 @@ def main():
     args = ap.parse_args()
 
     hermes_path = shutil.which("hermes")
-    profile_output = _run(["hermes", "profile", "list"]) if hermes_path else None
+    profile_output = (
+        _run([hermes_path, "profile", "list"], env=_hermes_environment()) if hermes_path else None
+    )
     profile_data, profile_names = _profile_summary(profile_output)
     user_home = os.environ.get("HOME") or os.path.expanduser("~")
     user_name = os.path.basename(os.path.normpath(user_home))
@@ -382,10 +467,12 @@ def main():
             "machine": platform.machine(),
             "python": platform.python_version(),
         },
-        "disk": _run(["df", "-h"]) if os.name != "nt" else None,
+        "disk": _disk_usage_summary(hermes_home, user_home),
         "hermes": {
             "on_path": hermes_path is not None,
-            "version": _run(["hermes", "--version"]) if hermes_path else None,
+            "version": (
+                _run([hermes_path, "--version"], env=_hermes_environment()) if hermes_path else None
+            ),
             "home": hermes_home,
             "profiles": profile_data,
         },
