@@ -8,6 +8,19 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 - Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
 
+## 0.3.1 — 2026-11-28
+
+### Fixed
+
+- Resolve Hermes `.cmd` and `.bat` launchers and invoke the resolved path with explicit `cmd.exe` quoting in `emh check` and the break-glass collector.
+- Force Hermes subprocesses to use UTF-8 I/O via `PYTHONIOENCODING` and `PYTHONUTF8`, preventing Unicode profile tables from crashing on Windows code pages.
+- Make the break-glass collector tolerate empty subprocess output.
+- Read Git index modes for public-safety file-mode checks and accept CRLF line endings in frontmatter checks.
+
+### CI
+
+- Pin the Python 3.9 Linux leg to `ubuntu-24.04` because `ubuntu-latest` no longer supplies Python 3.9; all six OS × Python legs are green.
+
 ## 0.3.0 — Unreleased (slice 1)
 
 ### Added

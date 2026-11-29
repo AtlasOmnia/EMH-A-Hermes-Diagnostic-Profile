@@ -197,7 +197,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.3.0"
+    assert report["emh_version"] == "0.3.1"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
