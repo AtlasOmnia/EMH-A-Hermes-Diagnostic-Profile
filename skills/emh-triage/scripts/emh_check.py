@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 from emh_redact import local_host_identifiers, redact
 from emh_logscan import scan_logs
 
-EMH_VERSION = "0.4.0"
+EMH_VERSION = "0.4.1"
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_MARKER = b"\n[OUTPUT TRUNCATED]"
 COMMAND_TIMEOUT_SECONDS = 15
@@ -314,7 +314,7 @@ def _finding(check_id: str, profile: Optional[str], status: str, severity: str, 
         "profile": profile,
         "status": status,
         "severity": severity,
-        "title": _safe_text(title, private_ids, hosts, 512),
+        "title": str(title),
         "evidence": _safe_text(evidence, private_ids, hosts),
         "provenance": {
             "source": source,
@@ -1982,8 +1982,11 @@ def _check_log_signatures(homes, profile_ids, private_ids, hosts, hermes_version
     findings = []
     for result in results:
         finding = dict(result)
-        finding["title"] = _safe_text(finding.get("title", ""), private_ids, hosts, 512)
-        finding["evidence"] = _safe_text(finding.get("evidence", ""), private_ids, hosts)
+        # Check/signature titles are EMH-owned labels; only evidence is dynamic.
+        finding["title"] = str(finding.get("title", ""))
+        # Scanner evidence is a JSON serialization of individually redacted sample strings; re-redacting
+        # the serialized form can rewrite escaped quotes/backslashes and corrupt that JSON.
+        finding["evidence"] = str(finding.get("evidence", ""))
         finding["provenance"] = {"source": "emh", "command": _command_display(command, private_ids, hosts)}
         findings.append(finding)
     return findings

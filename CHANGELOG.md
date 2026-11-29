@@ -2,6 +2,19 @@
 
 These are the public weekly release notes for EMH. The newest entries are public release notes for the current candidate. New work is collected under `Unreleased`; at the weekly cut, move completed entries into the next dated version heading. This history is preserved, and a release-note entry does not itself publish, install, or activate anything.
 
+## 0.4.1 — 2026-11-29
+
+### Fixed
+
+- Require HTTP/error context for HTTP-status log signatures and strip timestamp prefixes before matching, fixing false positives introduced in 0.4.0.
+- Exclude memory-prefetch timeouts from provider-timeout signatures; context-window limits require an actual exceedance, and normal MCP closures or tool-timeout configuration are not reported as incidents.
+- Keep nightly output silent when only counts or evidence change without a finding-status transition.
+- Preserve EMH-owned static check titles/labels and common filenames during host/profile redaction while continuing to redact dynamic evidence.
+- Make the standalone nightly install include its break-glass sanitizer and signature registry dependencies.
+- Add a safe, dry-run-capable installer that never creates cron jobs and prints the separate scheduling command.
+- Classify HTTP 403 `from origin` as a low-severity website-fetch finding, not provider authorization; exclude origin 401/429 denials from provider signatures.
+- Redact log sample strings before one JSON serialization and avoid re-redacting serialized evidence, preserving valid JSON for quoted, escaped, and Unicode log content.
+
 ## 0.4.0 — 2026-11-28
 
 ### Added

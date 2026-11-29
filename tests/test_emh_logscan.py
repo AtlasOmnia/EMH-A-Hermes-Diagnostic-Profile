@@ -19,24 +19,40 @@ REGISTRY = ROOT / "skills/emh-triage/signatures/log_signatures.json"
 
 
 SIGNATURE_CASES = {
-    "provider_auth_401": ("provider returned HTTP 401 Unauthorized", "provider returned HTTP 400 Unauthorized"),
-    "provider_forbidden_403": ("provider returned 403 Forbidden", "provider returned 404 Forbidden"),
-    "provider_rate_limit_429": ("provider HTTP 429 Too Many Requests", "provider HTTP 409 request completed"),
+    "provider_auth_401": (
+        "API call failed (attempt 1/3, not retryable) error_type=AuthenticationError summary=HTTP 401: invalid API key",
+        "HTTP 401 from origin: The target server denied access to this URL",
+    ),
+    "provider_forbidden_403": (
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
+        "HTTP 403 from origin: The target server denied access to this URL",
+    ),
+    "web_fetch_forbidden": (
+        "HTTP 403 from origin: The target server denied access to this URL",
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
+    ),
+    "provider_rate_limit_429": (
+        "API call failed (attempt 1/3) error_type=RateLimitError summary=HTTP 429: rate limit exceeded",
+        "HTTP 429 from origin: The target server rate-limited this fetch",
+    ),
     "provider_quota_exhausted": ("insufficient_quota: provider quota exceeded", "provider quota available"),
     "model_not_found": ("The requested model was not found", "The requested model was found"),
-    "context_length_exceeded": ("maximum context length exceeded for request", "maximum context length available for request"),
-    "provider_timeout": ("Provider request timed out after 30 seconds", "Provider request completed after 30 seconds"),
-    "tool_timeout": ("Tool call timed out after 30 seconds", "Tool call completed after 30 seconds"),
+    "context_length_exceeded": ("maximum context length exceeded for request", "context window maximum is 128k tokens"),
+    "provider_timeout": (
+        "API call failed (attempt 1/3) error_type=APITimeoutError summary=Request timed out waiting for the provider to respond",
+        "Memory provider 'mnemosyne' prefetch timed out",
+    ),
+    "tool_timeout": ("Tool call timed out after 30 seconds", "tool timeout configuration is 30 seconds"),
     "delegation_failure": ("Subagent delegation failed: timed out", "Subagent delegation completed successfully"),
     "mcp_start_failure": ("MCP server failed to start", "MCP server started"),
-    "mcp_connection_closed": ("MCP connection closed unexpectedly", "MCP connection remained open"),
+    "mcp_connection_closed": ("MCP connection closed unexpectedly", "MCP connection closed normally after server shutdown"),
     "plugin_import_error": ("Plugin import failed: ModuleNotFoundError", "Plugin import succeeded and loaded module"),
     "provider_plugin_refused": ("Refusing to load provider plugin 'sample'", "Loading provider plugin 'sample'"),
     "skill_load_failure": ("Failed to parse skill file: invalid YAML", "Parsed skill file: valid YAML"),
     "cron_delivery_failure": ("Job 'daily' delivery error: target unavailable", "Job 'daily' delivery succeeded: target unavailable"),
     "cron_run_failure": ("Cron job execution failed", "Cron job execution completed"),
-    "gateway_telegram_auth": ("Telegram bot HTTP 401: invalid token", "Telegram bot HTTP 200: authentication accepted"),
-    "gateway_discord_auth": ("Discord bot HTTP 401: unauthorized", "Discord bot HTTP 200: authentication accepted"),
+    "gateway_telegram_auth": ("Telegram bot HTTP 401: invalid token", "Telegram update id 401 processed"),
+    "gateway_discord_auth": ("Discord bot HTTP 401: unauthorized", "Discord heartbeat sequence 403 completed"),
     "sqlite_locked": ("sqlite3.OperationalError: database is locked", "sqlite3.OperationalError: database is open"),
     "sqlite_io_error": ("SQLite error: disk I/O error", "SQLite error: disk I/O recovered"),
     "filesystem_permission_tcc": ("macOS TCC: Operation not permitted", "macOS TCC: Operation permitted"),
@@ -143,6 +159,72 @@ def test_every_registry_regex_is_bounded_on_a_64k_adversarial_line():
         assert elapsed < 0.05, "{} took {:.3f}s".format(signature["id"], elapsed)
 
 
+def test_web_fetch_403_is_a_low_severity_website_finding(tmp_path):
+    signatures = signature_by_id()
+    website_signature = signatures["web_fetch_forbidden"]
+    assert website_signature["title"] == "Website blocked a fetch (HTTP 403)"
+    assert website_signature["severity"] == "low"
+    assert website_signature["fix_plan"] is None
+    assert "target site refused the request" in website_signature["explanation"].lower()
+    assert website_signature["source"] == "plugins/web/_common.py"
+
+    scanner = load_scanner()
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    (logs / "agent.log").write_text(
+        "HTTP 403 from origin: The target server denied access to this URL\\n", encoding="utf-8"
+    )
+    findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    website_finding = next(item for item in findings if item["id"] == "logs.signature.web_fetch_forbidden")
+    assert website_finding["severity"] == "low"
+    assert website_finding["title"] == "Website blocked a fetch (HTTP 403)"
+    assert website_finding["fix_plan"] is None
+
+
+def test_scanner_requires_http_error_context_and_skips_prefetch_timeouts(tmp_path):
+    scanner = load_scanner()
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    path = logs / "agent.log"
+    negatives = [
+        "2026-11-29 15:49:29,401 INFO ... registered dashboard-auth provider",
+        "2026-11-29 15:46:49,403 INFO ... tool chrome_dom_snapshot completed",
+        "HTTP 401 from origin: The target server requires authentication",
+        "HTTP 429 from origin: The target server rate-limited this fetch",
+        "2026-11-29 16:20:13,429 INFO Plugin ... registered image_gen provider",
+        "2026-11-29 16:20:14,430 INFO Plugin rate-limit configuration loaded",
+        "Memory provider 'mnemosyne' prefetch timed out",
+    ]
+    path.write_text("\n".join(negatives) + "\n", encoding="utf-8")
+
+    false_positive_findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    false_positive_ids = {item["id"] for item in false_positive_findings}
+    assert not false_positive_ids.intersection({
+        "logs.signature.provider_auth_401",
+        "logs.signature.provider_forbidden_403",
+        "logs.signature.provider_rate_limit_429",
+        "logs.signature.provider_timeout",
+    })
+
+    positives = [
+        "API call failed (attempt 1/3, not retryable) error_type=AuthenticationError summary=HTTP 401: invalid API key",
+        "API call failed (attempt 1/3, not retryable) error_type=PermissionDeniedError summary=HTTP 403: Forbidden",
+        "API call failed (attempt 1/3) error_type=RateLimitError summary=HTTP 429: rate limit exceeded",
+        "API call failed (attempt 1/3) error_type=APITimeoutError summary=Request timed out waiting for the provider to respond",
+    ]
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\n".join(positives) + "\n")
+    findings = scanner.scan_logs([(profile, "profile-1")], since_days=7)
+    for signature_id in (
+        "provider_auth_401", "provider_forbidden_403", "provider_rate_limit_429", "provider_timeout",
+    ):
+        finding = next(item for item in findings if item["id"] == "logs.signature." + signature_id)
+        assert json.loads(finding["evidence"])["count"] == 1
+
+
+
 def test_scanner_counts_matches_and_redacts_bounded_samples(tmp_path):
     scanner = load_scanner()
     profile = tmp_path / "home"
@@ -177,6 +259,24 @@ def test_scanner_counts_matches_and_redacts_bounded_samples(tmp_path):
     assert stats["files_scanned"] == 1
     assert stats["bytes_read"] <= 2 * 1024 * 1024
     assert stats["matched_signatures"]["provider_auth_401"] == 3
+
+
+def test_emh_check_preserves_json_valid_log_evidence_with_structured_samples(tmp_path):
+    profile = tmp_path / "home"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    sample = """{"type": "x", "path": "/Users/synthetic-owner/one", "python_repr": "{'type': 'value'}", "escaped": "bad\\escape", "unicode": "λ ☃"}"""
+    line = (
+        "2026-11-29T15:00:00Z API call failed (attempt 1/3, not retryable) "
+        "error_type=AuthenticationError summary=HTTP 401: invalid API key sample=" + sample
+    )
+    (logs / "agent.log").write_text(line + "\n", encoding="utf-8")
+    checker = load_module("emh_check_log_evidence_under_test", SCRIPT_DIR / "emh_check.py")
+
+    findings = checker._check_log_signatures([profile], ["profile-1"], [], [], None)
+
+    auth = next(item for item in findings if item["id"] == "logs.signature.provider_auth_401")
+    assert json.loads(auth["evidence"])["samples"]
 
 
 def test_scanner_reads_rotated_crlf_and_invalid_utf8_logs(tmp_path):
@@ -267,6 +367,84 @@ def test_emh_check_registers_logs_signatures_id():
     assert "logs.signatures" in checker.CHECK_IDS
 
 
+def test_nightly_digest_ignores_count_and_evidence_only_changes():
+    nightly = load_nightly()
+    previous = {
+        "logs.signature.provider_forbidden_403\x1f": {
+            "id": "logs.signature.provider_forbidden_403",
+            "profile": None,
+            "status": "fail",
+            "severity": "high",
+            "title": "Provider authorization denied",
+            "evidence": '{"count":94,"samples":["old evidence"]}',
+        },
+    }
+    current = {
+        "logs.signature.provider_forbidden_403\x1f": {
+            "id": "logs.signature.provider_forbidden_403",
+            "profile": None,
+            "status": "fail",
+            "severity": "high",
+            "title": "Provider authorization denied",
+            "evidence": '{"count":92,"samples":["new evidence"]}',
+        },
+    }
+
+    new, worsened, resolved, _next_snapshot = nightly._compare(previous, current, preserve_missing=False)
+
+    assert new == []
+    assert worsened == []
+    assert resolved == []
+    assert nightly._digest(new, worsened, resolved) == ""
+
+
+
+def test_nightly_reports_new_worsened_and_resolved_status_transitions_only():
+    nightly = load_nightly()
+    previous = {
+        "pass-to-info\\x1f": {"id": "pass-to-info", "profile": None, "status": "pass", "severity": "info", "title": "A", "evidence": ""},
+        "info-to-unknown\\x1f": {"id": "info-to-unknown", "profile": None, "status": "info", "severity": "info", "title": "B", "evidence": ""},
+        "unknown-to-warn\\x1f": {"id": "unknown-to-warn", "profile": None, "status": "unknown", "severity": "medium", "title": "C", "evidence": ""},
+        "same-rank\\x1f": {"id": "same-rank", "profile": None, "status": "unknown", "severity": "info", "title": "D", "evidence": "old"},
+        "stable-fail\\x1f": {"id": "stable-fail", "profile": None, "status": "fail", "severity": "high", "title": "E", "evidence": "old count"},
+        "resolved-pass\\x1f": {"id": "resolved-pass", "profile": None, "status": "warn", "severity": "medium", "title": "F", "evidence": ""},
+        "resolved-absent\\x1f": {"id": "resolved-absent", "profile": None, "status": "fail", "severity": "high", "title": "G", "evidence": ""},
+    }
+    current = {
+        "pass-to-info\\x1f": {"id": "pass-to-info", "profile": None, "status": "info", "severity": "info", "title": "A", "evidence": ""},
+        "info-to-unknown\\x1f": {"id": "info-to-unknown", "profile": None, "status": "unknown", "severity": "info", "title": "B", "evidence": ""},
+        "unknown-to-warn\\x1f": {"id": "unknown-to-warn", "profile": None, "status": "warn", "severity": "medium", "title": "C", "evidence": ""},
+        "same-rank\\x1f": {"id": "same-rank", "profile": None, "status": "unsupported", "severity": "info", "title": "D", "evidence": "new"},
+        "stable-fail\\x1f": {"id": "stable-fail", "profile": None, "status": "fail", "severity": "high", "title": "E", "evidence": "new count"},
+        "resolved-pass\\x1f": {"id": "resolved-pass", "profile": None, "status": "pass", "severity": "info", "title": "F", "evidence": ""},
+        "new-warn\\x1f": {"id": "new-warn", "profile": None, "status": "warn", "severity": "medium", "title": "H", "evidence": ""},
+    }
+
+    new, worsened, resolved, _next_snapshot = nightly._compare(previous, current, preserve_missing=False)
+
+    assert {item["id"] for item in new} == {"new-warn"}
+    assert {item["id"] for item in worsened} == {"pass-to-info", "info-to-unknown", "unknown-to-warn"}
+    assert {item["id"] for item in resolved} == {"resolved-pass", "resolved-absent"}
+
+
+
+def test_nightly_preserves_static_check_title_for_common_word_profile():
+    nightly = load_nightly()
+    finding = {
+        "id": "cron.job_health",
+        "profile": None,
+        "status": "fail",
+        "title": "Cron job health",
+        "evidence": "auth.json present",
+    }
+
+    rendered = nightly._render_item("WORSENED", finding, [("health", "[REDACTED_PROFILE]")], ())
+
+    assert "Cron job health" in rendered
+    assert "auth.json present" in rendered
+
+
+
 def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -281,7 +459,7 @@ def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path)
     assert (state / "snapshot.json").is_file()
 
 
-def test_nightly_reports_new_changed_and_resolved_findings_and_only_writes_state_dir(tmp_path):
+def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_state_dir(tmp_path):
     home = tmp_path / "home"
     logs = home / "logs"
     logs.mkdir(parents=True)
@@ -319,8 +497,7 @@ def test_nightly_reports_new_changed_and_resolved_findings_and_only_writes_state
         stream.write("MCP server failed to start second occurrence\n")
     changed = run_nightly(home, state)
     assert changed.returncode == 0, changed.stderr
-    assert "Changed findings" in changed.stdout
-    assert "logs.signature.mcp_start_failure" in changed.stdout
+    assert changed.stdout == ""
     stable = run_nightly(home, state)
     assert stable.returncode == 0, stable.stderr
     assert stable.stdout == ""
@@ -348,3 +525,72 @@ def test_nightly_does_not_overwrite_snapshot_after_runner_error(tmp_path, monkey
     assert result != 0
     assert output.out == ""
     assert snapshot.read_bytes() == original
+
+
+def test_flat_nightly_installation_runs_scanner_nightly_and_check_cli(tmp_path):
+    installer = SCRIPT_DIR / "install_nightly.py"
+    hermes_home = tmp_path / "hermes-home"
+    state_dir = tmp_path / "nightly-state"
+    logs = hermes_home / "logs"
+    logs.mkdir(parents=True)
+    (logs / "gateway.log").write_text("MCP server failed to start\n", encoding="utf-8")
+    (hermes_home / "state.db").write_bytes(b"")
+
+    base_env = dict(os.environ)
+    base_env.update({
+        "HERMES_HOME": str(hermes_home),
+        "HOME": str(tmp_path),
+        "PATH": "",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    })
+    base_env.pop("HERMES_PROFILE", None)
+    dry_run = subprocess.run(
+        [sys.executable, str(installer), "--hermes-home", str(hermes_home), "--dry-run"],
+        cwd=str(tmp_path), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=30,
+    )
+    assert dry_run.returncode == 0, dry_run.stderr
+    assert not (hermes_home / "scripts").exists()
+    assert not (hermes_home / "signatures").exists()
+    assert 'hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local' in dry_run.stdout
+
+    installed = subprocess.run(
+        [sys.executable, str(installer), "--hermes-home", str(hermes_home)],
+        cwd=str(tmp_path), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=30,
+    )
+    assert installed.returncode == 0, installed.stderr
+    scripts = hermes_home / "scripts"
+    assert {path.name for path in scripts.iterdir()} == {
+        "breakglass_collect.py", "emh_check.py", "emh_logscan.py", "emh_nightly.py", "emh_redact.py",
+    }
+    assert {path.name for path in (hermes_home / "signatures").iterdir()} == {"log_signatures.json"}
+
+    nightly_path = scripts / "emh_nightly.py"
+    nightly_args = [sys.executable, "-B", str(nightly_path), "--state-dir", str(state_dir)]
+    first = subprocess.run(
+        nightly_args, cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    second = subprocess.run(
+        nightly_args, cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "logs.signature.mcp_start_failure" in first.stdout
+    assert second.returncode == 0, second.stderr
+    assert second.stdout == ""
+    assert (state_dir / "snapshot.json").is_file()
+
+    check = subprocess.run(
+        [sys.executable, "-B", str(scripts / "emh_check.py"), "--json"],
+        cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    assert check.returncode in (0, 1), check.stderr
+    report = json.loads(check.stdout)
+    assert report["schema_version"] == 1
+    assert isinstance(report["findings"], list)
+    assert any(item["id"] == "logs.signature.mcp_start_failure" for item in report["findings"])

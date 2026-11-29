@@ -34,6 +34,9 @@ TIMESTAMP = re.compile(
     r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?"
     r"(?:Z|[+-][0-9]{2}:?[0-9]{2})?)"
 )
+TIMESTAMP_PREFIX = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[,.]\d{3}\s*"
+)
 IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 
 
@@ -283,9 +286,10 @@ def _consume_tail(
             timestamp = _parse_timestamp(line)
             if timestamp is not None and timestamp < cutoff:
                 continue
+            matching_line = TIMESTAMP_PREFIX.sub("", line, count=1)
             for signature in file_signatures:
                 matcher = signature["_matcher"]
-                if not matcher.search(line):
+                if not matcher.search(matching_line):
                     continue
                 sig_id = str(signature["id"])
                 state = accumulators[sig_id]
@@ -298,7 +302,7 @@ def _consume_tail(
                     if last is None or timestamp > last:
                         state["last_timestamp"] = timestamp
                 if len(state["samples"]) < 2:
-                    sample = redact(line, private_ids, hosts)
+                    sample = line
                     sample = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", sample)
                     sample = sample[:240]
                     state["samples"].append(sample)
@@ -416,7 +420,7 @@ def scan_logs(
             "count": count,
             "first_timestamp": _timestamp_text(state["first_timestamp"]),
             "last_timestamp": _timestamp_text(state["last_timestamp"]),
-            "samples": list(state["samples"][:2]),
+            "samples": [redact(sample, private_ids, hosts)[:240] for sample in list(state["samples"][:2])],
         }
         results.append({
             "id": "logs.signature." + sig_id,

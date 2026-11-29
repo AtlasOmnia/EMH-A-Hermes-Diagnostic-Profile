@@ -178,6 +178,16 @@ def test_redactor_redacts_space_paths_and_home_paths_inside_uris():
             assert token.casefold() not in result.casefold(), (value, result, token)
 
 
+def test_redactor_preserves_common_filenames_and_allowlisted_public_domains():
+    redactor = load_redactor()
+    value = "auth.json config.yaml settings.yml state.db agent.log README.md tool.py config.toml notes.txt cache.sqlite github.com nousresearch.com raw.githubusercontent.com"
+
+    result = redactor.redact(value)
+
+    assert result == value
+
+
+
 def test_breakglass_redactor_preserves_log_timestamps_and_redacts_phone_numbers():
     collector = load_collector()
 

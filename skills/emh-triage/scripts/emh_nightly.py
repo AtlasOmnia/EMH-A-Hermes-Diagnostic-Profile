@@ -22,6 +22,7 @@ MAX_REPORT_BYTES = 2 * 1024 * 1024
 MAX_DIGEST_LINES = 40
 RUNNER_TIMEOUT_SECONDS = 120
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+STATUS_RANK = {"pass": 0, "info": 1, "unknown": 2, "unsupported": 2, "warn": 3, "fail": 4}
 
 
 class NightlyError(Exception):
@@ -107,11 +108,14 @@ def _finding_key(finding: Dict[str, object]) -> str:
     return str(finding.get("id", "")) + "\x1f" + str(finding.get("profile") or "")
 
 
-def _actionable_snapshot(report: Dict[str, object]) -> Dict[str, Dict[str, object]]:
+def _finding_snapshot(report: Dict[str, object]) -> Dict[str, Dict[str, object]]:
     findings = report["findings"]
     snapshot = {}
     for finding in findings:
-        if not isinstance(finding, dict) or finding.get("status") not in ("warn", "fail"):
+        if not isinstance(finding, dict):
+            continue
+        status = finding.get("status")
+        if not isinstance(status, str) or status not in STATUS_RANK:
             continue
         if not isinstance(finding.get("id"), str) or not finding["id"]:
             continue
@@ -149,7 +153,8 @@ def _load_snapshot(path: Path) -> Dict[str, Dict[str, object]]:
         raise NightlyError("snapshot has no findings map")
     cleaned = {}
     for key, finding in findings.items():
-        if isinstance(key, str) and isinstance(finding, dict) and finding.get("status") in ("warn", "fail"):
+        status = finding.get("status") if isinstance(finding, dict) else None
+        if isinstance(key, str) and isinstance(status, str) and status in STATUS_RANK:
             cleaned[key] = finding
     return cleaned
 
@@ -201,20 +206,26 @@ def _compare(
     preserve_missing: bool,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]], Dict[str, Dict[str, object]]]:
     new = []
-    changed = []
+    worsened = []
     resolved = []
     for key, finding in current.items():
         prior = previous.get(key)
         if prior is None:
-            new.append(finding)
-        elif any(prior.get(field) != finding.get(field) for field in ("status", "severity", "title", "evidence")):
-            changed.append(finding)
+            if finding.get("status") in ("warn", "fail"):
+                new.append(finding)
+            continue
+        prior_status = str(prior.get("status", "unknown"))
+        current_status = str(finding.get("status", "unknown"))
+        if STATUS_RANK.get(current_status, -1) > STATUS_RANK.get(prior_status, -1):
+            worsened.append(finding)
+        elif prior_status in ("warn", "fail") and current_status == "pass":
+            resolved.append(finding)
     for key, finding in previous.items():
-        if key not in current and not preserve_missing:
+        if key not in current and finding.get("status") in ("warn", "fail") and not preserve_missing:
             resolved.append(finding)
     next_snapshot = dict(previous) if preserve_missing else {}
     next_snapshot.update(current)
-    return new, changed, resolved, next_snapshot
+    return new, worsened, resolved, next_snapshot
 
 
 def _private_identifiers() -> List[Tuple[str, str]]:
@@ -237,7 +248,7 @@ def _private_identifiers() -> List[Tuple[str, str]]:
 def _render_item(label: str, finding: Dict[str, object], private_ids, hosts) -> str:
     status = str(finding.get("status", "unknown")).upper()
     identifier = str(finding.get("id", "finding"))
-    title = redact(finding.get("title", ""), private_ids, hosts)
+    title = str(finding.get("title", ""))
     evidence = redact(finding.get("evidence", ""), private_ids, hosts)
     evidence = " ".join(str(evidence).split())[:420]
     profile = finding.get("profile")
@@ -248,13 +259,13 @@ def _render_item(label: str, finding: Dict[str, object], private_ids, hosts) -> 
     return line[:1000]
 
 
-def _digest(new, changed, resolved) -> str:
+def _digest(new, worsened, resolved) -> str:
     private_ids = _private_identifiers()
     hosts = local_host_identifiers()
     lines = []
     for heading, label, items in (
         ("New findings", "NEW", new),
-        ("Changed findings", "CHANGED", changed),
+        ("Worsened findings", "WORSENED", worsened),
         ("Resolved findings", "RESOLVED", resolved),
     ):
         if not items:
@@ -281,11 +292,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         state_dir = state_dir.absolute()
         snapshot_path = state_dir / "snapshot.json"
         previous = _load_snapshot(snapshot_path)
-        current = _actionable_snapshot(report)
-        new, changed, resolved, next_snapshot = _compare(
+        current = _finding_snapshot(report)
+        new, worsened, resolved, next_snapshot = _compare(
             previous, current, preserve_missing=_signature_uncertain(report),
         )
-        digest = _digest(new, changed, resolved)
+        digest = _digest(new, worsened, resolved)
         _write_snapshot(state_dir, snapshot_path, next_snapshot)
     except Exception as exc:
         print("EMH nightly runner error: " + type(exc).__name__, file=sys.stderr)

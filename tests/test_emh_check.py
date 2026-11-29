@@ -198,7 +198,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.4.0"
+    assert report["emh_version"] == "0.4.1"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
@@ -611,6 +611,38 @@ def test_short_profile_names_are_redacted_only_as_whole_tokens():
     assert "rea" not in redacted_path
     assert "[REDACTED_PROFILE]" in redacted_path
     assert breakglass.redact(path, private_ids) == redacted_path
+
+
+def test_static_check_title_and_known_filename_survive_redaction():
+    module = load_check()
+
+    finding = module._finding(
+        "cron.job_health", "profile-1", "pass", "info", "Cron job health", "auth.json present",
+        ("stat", "cron/jobs.json"), (("health", "[REDACTED_PROFILE]"),), (),
+    )
+
+    assert finding["title"] == "Cron job health"
+    assert finding["evidence"] == "auth.json present"
+
+
+def test_log_signature_static_title_survives_final_profile_redaction(monkeypatch):
+    module = load_check()
+    monkeypatch.setattr(module, "scan_logs", lambda *args, **kwargs: [{
+        "id": "cron.job_health",
+        "profile": None,
+        "status": "pass",
+        "severity": "info",
+        "title": "Cron job health",
+        "evidence": "auth.json present",
+    }])
+
+    finding = module._check_log_signatures(
+        [Path("/synthetic/home")], ["profile-1"], [("health", "[REDACTED_PROFILE]")], [], None,
+    )[0]
+
+    assert finding["title"] == "Cron job health"
+    assert finding["evidence"] == "auth.json present"
+
 
 
 def test_runner_does_not_create_bytecode_when_environment_allows_it(tmp_path):

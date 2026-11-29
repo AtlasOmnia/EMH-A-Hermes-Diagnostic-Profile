@@ -10,7 +10,7 @@ For a plain-language introduction, see [docs/user-guide.md](docs/user-guide.md).
 
 Its purpose is to diagnose, triage, safely repair, verify, and document Hermes Agent failures across profiles, memory, Kanban, plugins, gateways, providers, skills, sessions, tools, CLI/TUI/Desktop, updates, rescue media, and supported environments.
 
-Distribution version: `0.4.0`.
+Distribution version: `0.4.1`.
 
 ## Start here
 
@@ -100,9 +100,16 @@ The separate log scanner reads bounded log tails offline and reports redacted si
 python skills/emh-triage/scripts/emh_logscan.py --all-profiles --json
 ```
 
-`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, changed, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, worsened, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
 
-To schedule it as a no-agent job, copy `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, and `emh_redact.py` into `<HERMES_HOME>/scripts/`, and copy `skills/emh-triage/signatures/log_signatures.json` to `<HERMES_HOME>/signatures/log_signatures.json`. Keep the helper files beside each other and the signature file at that path. Then run:
+To install the standalone no-agent job files from the repository root, preview the copy plan and then install into the explicit Hermes home:
+
+```bash
+python skills/emh-triage/scripts/install_nightly.py --hermes-home "$HERMES_HOME" --dry-run
+python skills/emh-triage/scripts/install_nightly.py --hermes-home "$HERMES_HOME"
+```
+
+The installer copies `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, `emh_redact.py`, and `breakglass_collect.py` into `<HERMES_HOME>/scripts/`, plus `log_signatures.json` into `<HERMES_HOME>/signatures/`. It never creates a cron job; after installation it prints this command for you to review and run separately:
 
 ```bash
 hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local
