@@ -4,6 +4,9 @@ name: CI
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 # Matrix values are fixed here; event payloads never enter shell commands.
 jobs:
   tests:
