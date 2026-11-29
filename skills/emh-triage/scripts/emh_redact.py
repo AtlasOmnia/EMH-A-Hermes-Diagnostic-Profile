@@ -21,7 +21,17 @@ def _same_file(module, path):
 
 
 def _load_breakglass():
-    source = Path(__file__).resolve().parents[2] / "emh-rescue-media" / "scripts" / "breakglass_collect.py"
+    redact_script = Path(__file__).resolve()
+    candidates = (
+        redact_script.with_name("breakglass_collect.py"),
+        redact_script.parents[2] / "emh-rescue-media" / "scripts" / "breakglass_collect.py",
+    )
+    source = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if source is None:
+        raise ImportError(
+            "EMH break-glass sanitizer was not found beside emh_redact.py or at "
+            "the repository-relative emh-rescue-media/scripts/breakglass_collect.py"
+        )
     for module in tuple(sys.modules.values()):
         if _same_file(module, source) and callable(getattr(module, "redact", None)):
             return module

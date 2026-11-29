@@ -348,3 +348,72 @@ def test_nightly_does_not_overwrite_snapshot_after_runner_error(tmp_path, monkey
     assert result != 0
     assert output.out == ""
     assert snapshot.read_bytes() == original
+
+
+def test_flat_nightly_installation_runs_scanner_nightly_and_check_cli(tmp_path):
+    installer = SCRIPT_DIR / "install_nightly.py"
+    hermes_home = tmp_path / "hermes-home"
+    state_dir = tmp_path / "nightly-state"
+    logs = hermes_home / "logs"
+    logs.mkdir(parents=True)
+    (logs / "gateway.log").write_text("MCP server failed to start\n", encoding="utf-8")
+    (hermes_home / "state.db").write_bytes(b"")
+
+    base_env = dict(os.environ)
+    base_env.update({
+        "HERMES_HOME": str(hermes_home),
+        "HOME": str(tmp_path),
+        "PATH": "",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    })
+    base_env.pop("HERMES_PROFILE", None)
+    dry_run = subprocess.run(
+        [sys.executable, str(installer), "--hermes-home", str(hermes_home), "--dry-run"],
+        cwd=str(tmp_path), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=30,
+    )
+    assert dry_run.returncode == 0, dry_run.stderr
+    assert not (hermes_home / "scripts").exists()
+    assert not (hermes_home / "signatures").exists()
+    assert 'hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local' in dry_run.stdout
+
+    installed = subprocess.run(
+        [sys.executable, str(installer), "--hermes-home", str(hermes_home)],
+        cwd=str(tmp_path), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=30,
+    )
+    assert installed.returncode == 0, installed.stderr
+    scripts = hermes_home / "scripts"
+    assert {path.name for path in scripts.iterdir()} == {
+        "breakglass_collect.py", "emh_check.py", "emh_logscan.py", "emh_nightly.py", "emh_redact.py",
+    }
+    assert {path.name for path in (hermes_home / "signatures").iterdir()} == {"log_signatures.json"}
+
+    nightly_path = scripts / "emh_nightly.py"
+    nightly_args = [sys.executable, "-B", str(nightly_path), "--state-dir", str(state_dir)]
+    first = subprocess.run(
+        nightly_args, cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    second = subprocess.run(
+        nightly_args, cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "logs.signature.mcp_start_failure" in first.stdout
+    assert second.returncode == 0, second.stderr
+    assert second.stdout == ""
+    assert (state_dir / "snapshot.json").is_file()
+
+    check = subprocess.run(
+        [sys.executable, "-B", str(scripts / "emh_check.py"), "--json"],
+        cwd=str(scripts), env=base_env, text=True, encoding="utf-8", capture_output=True,
+        timeout=60,
+    )
+    assert check.returncode in (0, 1), check.stderr
+    report = json.loads(check.stdout)
+    assert report["schema_version"] == 1
+    assert isinstance(report["findings"], list)
+    assert any(item["id"] == "logs.signature.mcp_start_failure" for item in report["findings"])

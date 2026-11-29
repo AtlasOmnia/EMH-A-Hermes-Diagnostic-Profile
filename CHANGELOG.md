@@ -2,6 +2,13 @@
 
 These are the public weekly release notes for EMH. The newest entries are public release notes for the current candidate. New work is collected under `Unreleased`; at the weekly cut, move completed entries into the next dated version heading. This history is preserved, and a release-note entry does not itself publish, install, or activate anything.
 
+## 0.4.1 — 2026-11-29
+
+### Fixed
+
+- Make the standalone nightly install include its break-glass sanitizer and signature registry dependencies.
+- Add a safe, dry-run-capable installer that never creates cron jobs and prints the separate scheduling command.
+
 ## 0.4.0 — 2026-11-28
 
 ### Added
