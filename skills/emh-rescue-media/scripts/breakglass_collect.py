@@ -316,7 +316,7 @@ def _command_for_subprocess(command):
     comspec = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
     if any(char in unsafe for char in comspec):
         raise ValueError("unsafe command processor path")
-    return '{} /d /s /c ""{}" {}"'.format(
+    return '{} /d /s /c "set PYTHONIOENCODING=utf-8&&set PYTHONUTF8=1&&"{}" {}"'.format(
         subprocess.list2cmdline([comspec]), executable, " ".join(arguments)
     )
 

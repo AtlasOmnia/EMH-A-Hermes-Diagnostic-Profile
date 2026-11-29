@@ -81,7 +81,7 @@ def test_windows_batch_command_line_uses_cmd_exe_with_shell_false(monkeypatch):
     )
 
     assert command == (
-        r'C:\Windows\System32\cmd.exe /d /s /c ""C:\Program Files\Hermes\hermes.cmd" --version"'
+        r'C:\Windows\System32\cmd.exe /d /s /c "set PYTHONIOENCODING=utf-8&&set PYTHONUTF8=1&&"C:\Program Files\Hermes\hermes.cmd" --version"'
     )
 
 

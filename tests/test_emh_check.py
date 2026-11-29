@@ -79,8 +79,9 @@ def test_windows_batch_launcher_uses_cmd_exe_without_shell_true(monkeypatch):
     assert command == [
         r"C:\Windows\System32\cmd.exe",
         "/d",
+        "/s",
         "/c",
-        r'"C:\Program Files\Hermes\hermes.cmd" --version',
+        r'set PYTHONIOENCODING=utf-8&&set PYTHONUTF8=1&&"C:\Program Files\Hermes\hermes.cmd" --version',
     ]
 
 
