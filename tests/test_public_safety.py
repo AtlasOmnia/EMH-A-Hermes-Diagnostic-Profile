@@ -55,37 +55,24 @@ PUBLIC_COMMANDS = {
     ("hermes", "tools", "list"),
 }
 EXPECTED_SKILL_VERSIONS = {
-    "emh-triage": "0.1.0",
-    "emh-memory-diagnostics": "0.2.0",
-    "emh-kanban-diagnostics": "0.2.0",
-    "emh-plugin-diagnostics": "0.2.0",
-    "emh-gateway-diagnostics": "0.2.0",
-    "emh-provider-diagnostics": "0.2.0",
-    "emh-profile-session-skill-diagnostics": "0.2.0",
-    "emh-release-intelligence": "0.1.0",
-    "emh-interface-diagnostics": "0.2.0",
-    "emh-tool-runtime-diagnostics": "0.2.0",
-    "emh-environment-diagnostics": "0.2.0",
-    "emh-update-recovery": "0.2.0",
-    "emh-state-db-diagnostics": "0.2.0",
-    "emh-nightly-self-check": "0.2.0",
-    "emh-orientation": "0.2.0",
+    "emh-triage": "0.2.0",
+    "emh-runtime": "0.2.0",
+    "emh-gateway": "0.2.0",
+    "emh-extensions": "0.2.0",
     "emh-rescue-media": "0.2.0",
-    "emh-reddit-json": "0.2.0",
-    "emh-github-publishing": "0.2.0",
+    "emh-release-intelligence": "0.2.0",
 }
 
 EMH_RELEASE_SLICE_DISTRIBUTION_PATHS = (
-    ROOT / "skills/emh-update-recovery/SKILL.md",
-    ROOT / "skills/emh-provider-diagnostics/SKILL.md",
-    ROOT / "skills/emh-memory-diagnostics/SKILL.md",
+    ROOT / "skills/emh-runtime/references/domain-notes.md",
+    ROOT / "skills/emh-triage/references/domain-notes.md",
+    ROOT / "skills/emh-release-intelligence/references/domain-notes.md",
     ROOT / "CHANGELOG.md",
 )
 EMH_RELEASE_SLICE_PUBLIC_PATHS = (
-    ROOT / "skills/emh-environment-diagnostics/SKILL.md",
-    ROOT / "skills/emh-provider-diagnostics/SKILL.md",
-    ROOT / "skills/emh-tool-runtime-diagnostics/SKILL.md",
-    ROOT / "skills/emh-update-recovery/SKILL.md",
+    ROOT / "skills/emh-runtime/references/domain-notes.md",
+    ROOT / "skills/emh-extensions/references/domain-notes.md",
+    ROOT / "skills/emh-release-intelligence/references/domain-notes.md",
     ROOT / "CHANGELOG.md",
 )
 

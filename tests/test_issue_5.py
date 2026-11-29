@@ -8,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/emh-triage/scripts/upstream_check.py"
+TRIAGE_NOTES = ROOT / "skills/emh-triage/references/domain-notes.md"
+GATEWAY_NOTES = ROOT / "skills/emh-gateway/references/domain-notes.md"
 API_ROOT = "https://api.github.com/repos/AtlasOmnia/EMH-A-Hermes-Diagnostic-Profile"
 RAW_SCHEME = "ht" + "tps"
 RAW_HOST = "raw.githubusercontent.com"
@@ -216,7 +218,7 @@ def test_latest_version_prefers_the_github_tags_api(monkeypatch, capsys):
 
 
 def test_retention_check_is_informational_when_not_configured():
-    content = (ROOT / "skills/emh-nightly-self-check/SKILL.md").read_text(encoding="utf-8")
+    content = TRIAGE_NOTES.read_text(encoding="utf-8")
 
     assert "not configured" in content.lower()
     assert "not an anomaly" in content.lower()
@@ -243,19 +245,27 @@ def test_readme_discloses_schedules_cost_and_each_job_read_surface():
         assert item in readme, item
 
 
-def test_orientation_discloses_cost_and_data_before_each_cron_consent():
-    content = (ROOT / "skills/emh-orientation/SKILL.md").read_text(encoding="utf-8")
-    lower = content.lower()
-    nightly_consent = lower.index("ask for consent to register the nightly health cron")
-    weekly_consent = lower.index("ask for consent to register the update-check cron")
+def test_setup_discloses_cost_and_data_before_cron_consent():
+    content = TRIAGE_NOTES.read_text(encoding="utf-8").lower()
+    gateway = GATEWAY_NOTES.read_text(encoding="utf-8").lower()
+    combined = content + "\n" + gateway
+    consent_boundary = combined.index("no job is registered without separate consent")
 
-    for token in ("34-35", "billed model call", "memory.md", "user.md", "state.db", "cron/jobs.json", "cron/executions.db", "changelog"):
-        assert token in lower, token
-        assert lower.index(token) < nightly_consent, token
-        assert lower.index(token) < weekly_consent, token
-    assert 'read_file(path="$hermes_home/config.yaml"' not in lower
-    assert "hermes --profile default status" in lower
-    assert "platforms:" in lower
+    for token in (
+        "34-35",
+        "billed model call",
+        "memory.md",
+        "user.md",
+        "state.db",
+        "cron/jobs.json",
+        "cron/executions.db",
+        "changelog",
+    ):
+        assert token in combined, token
+        assert combined.index(token) < consent_boundary, token
+    assert 'read_file(path="$hermes_home/config.yaml"' not in combined
+    assert "hermes --profile default status" in combined
+    assert "platforms:" in combined
 
 
 def test_changelog_has_issue_5_candidate_entry():
