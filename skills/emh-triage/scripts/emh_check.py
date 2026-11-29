@@ -103,7 +103,10 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
             env=child_env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return CommandResult(type(exc).__name__, None, False, False)
+        result = CommandResult(type(exc).__name__, None, False, False)
+        if os.environ.get("EMH_TEST_DEBUG") == "1":
+            print("emh_check debug command={!r} error={!r}".format(command, exc), file=sys.stderr)
+        return result
 
     captured = bytearray()
     state = {"truncated": False}
@@ -152,7 +155,12 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
     if state["truncated"]:
         captured.extend(OUTPUT_MARKER)
     output = captured.decode("utf-8", errors="replace").strip()
-    return CommandResult(output, process.returncode, timed_out, state["truncated"])
+    result = CommandResult(output, process.returncode, timed_out, state["truncated"])
+    if os.environ.get("EMH_TEST_DEBUG") == "1":
+        print("emh_check debug command={!r} returncode={!r} timed_out={!r} output={!r}".format(
+            command, result.returncode, result.timed_out, result.output
+        ), file=sys.stderr)
+    return result
 
 
 def _parse_version(text: str) -> Optional[str]:
