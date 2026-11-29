@@ -178,6 +178,19 @@ def test_redactor_redacts_space_paths_and_home_paths_inside_uris():
             assert token.casefold() not in result.casefold(), (value, result, token)
 
 
+def test_breakglass_redactor_preserves_log_timestamps_and_redacts_phone_numbers():
+    collector = load_collector()
+
+    sample = "2026-11-23 03:49:37,699; +1 727 555 0100; (727) 555-0100; 727-555-0100"
+    redacted = collector.redact(sample)
+
+    assert "2026-11-23 03:49:37,699" in redacted
+    assert "+1 727 555 0100" not in redacted
+    assert "(727) 555-0100" not in redacted
+    assert "727-555-0100" not in redacted
+    assert redacted.count("[REDACTED_PHONE]") == 3
+
+
 def test_breakglass_output_redacts_hosts_ips_and_profile_names(tmp_path):
     fake_bin = tmp_path / "bin"
     preload = tmp_path / "preload"

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -197,7 +198,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.3.1"
+    assert report["emh_version"] == "0.4.0"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
@@ -209,6 +210,53 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     ids = {finding["id"] for finding in report["findings"]}
     assert {"hermes.executable", "hermes.capabilities", "profiles.inventory", "skills.links",
             "cron.store_readable", "state.db.presence"}.issubset(ids)
+
+
+def test_check_runs_log_signatures_for_targeted_profiles_and_merges_summary(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    log_dir = home / "profiles" / "northstar" / "logs"
+    log_dir.mkdir()
+    (log_dir / "agent.log").write_text("provider returned HTTP 401 Unauthorized" + chr(10), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--json")
+
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"]
+                   if item["id"] == "logs.signature.provider_auth_401")
+    scan = next(item for item in report["findings"] if item["id"] == "logs.scan")
+    assert finding["status"] == "fail"
+    assert finding["provenance"]["source"] == "emh"
+    assert scan["provenance"]["source"] == "emh"
+    assert report["summary"]["counts"]["fail"] == 1
+    assert json.loads(scan["evidence"])["signature_count"] == 1
+    assert result.returncode == 1
+
+
+def test_log_scan_is_offline_read_only_and_does_not_require_hermes(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    log_dir = home / "logs"
+    log_dir.mkdir()
+    (log_dir / "agent.log").write_text("MCP server failed to start" + chr(10), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(tmp_path, home, executable, "--no-hermes-exec", "--checks",
+                       "logs.signatures", "--json")
+
+    after = factory.tree_fingerprint(home)
+    report = json.loads(result.stdout)
+    assert {item["id"] for item in report["findings"]} == {
+        "logs.scan", "logs.signature.mcp_start_failure"
+    }
+    finding = next(item for item in report["findings"] if item["id"] == "logs.signature.mcp_start_failure")
+    assert finding["provenance"]["source"] == "emh"
+    assert report["summary"]["counts"]["fail"] == 1
+    assert before == after
+    assert not (tmp_path / "network-guard" / "network-attempts.log").exists()
+    assert result.returncode == 1
 
 
 def test_real_profile_inventory_uses_ids_and_ignores_strays_warnings_and_prose(tmp_path):
@@ -492,6 +540,25 @@ def test_emh_redactor_uses_the_breakglass_sanitizer():
     assert all(redactor.redact(sample) == breakglass.redact(sample) for sample in samples)
 
 
+def test_emh_redactor_preserves_log_timestamps_and_redacts_phone_numbers():
+    import importlib.util
+
+    redactor_path = ROOT / "skills/emh-triage/scripts/emh_redact.py"
+    spec = importlib.util.spec_from_file_location("timestamp_emh_redactor", redactor_path)
+    assert spec and spec.loader
+    redactor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redactor)
+
+    sample = "2026-11-23 03:49:37,699; +1 727 555 0100; (727) 555-0100; 727-555-0100"
+    redacted = redactor.redact(sample)
+
+    assert "2026-11-23 03:49:37,699" in redacted
+    assert "+1 727 555 0100" not in redacted
+    assert "(727) 555-0100" not in redacted
+    assert "727-555-0100" not in redacted
+    assert redacted.count("[REDACTED_PHONE]") == 3
+
+
 @pytest.mark.parametrize("view", ["json", "table"])
 def test_seeded_secrets_paths_hosts_and_identifiers_never_escape(tmp_path, view):
     factory = load_factory()
@@ -639,3 +706,494 @@ def test_invalid_check_identifier_is_a_runner_error_with_exit_two(tmp_path):
     assert report["findings"][0]["id"] == "runner.error"
     assert report["findings"][0]["severity"] == "high"
     assert "not-a-check" not in result.stdout
+
+
+def test_config_drift_compares_only_allowlisted_values_and_hides_values(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    (home / "config.yaml").write_text(
+        "model:\n  provider: openai\n  default: model-alpha\n"
+        "toolsets:\n  enabled: [filesystem, terminal]\n"
+        "terminal:\n  backend: local\n"
+        "memory:\n  provider: sqlite\n"
+        "approvals:\n  mode: confirm\n"
+        "delegation:\n  model: model-small\n" + "api" + "_key: " + "sk-" + "SYNTHETICSECRET1234567890\n",
+        encoding="utf-8",
+    )
+    profile = home / "profiles" / "northstar" / "config.yaml"
+    profile.write_text(
+        "model:\n  provider: openai\n  default: model-beta\n"
+        "toolsets:\n  enabled: [filesystem]\n"
+        "terminal:\n  backend: local\n"
+        "memory:\n  provider: sqlite\n"
+        "approvals:\n  mode: confirm\n"
+        "delegation:\n  model: model-small\n",
+        encoding="utf-8",
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "profiles.config_drift", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "profiles.config_drift")
+    assert finding["status"] == "warn"
+    assert "selected model" in finding["evidence"]
+    assert "enabled toolsets" in finding["evidence"]
+    assert "profile-1" in finding["evidence"] and "profile-2" in finding["evidence"]
+    assert "model-alpha" not in result.stdout and "model-beta" not in result.stdout
+    assert "SYNTHETICSECRET" not in result.stdout
+
+
+def test_skill_link_farm_counts_shared_external_targets_and_dangling_links(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    shared = tmp_path / "shared-skill"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("synthetic", encoding="utf-8")
+    links = [home / "skills" / "shared-a", home / "profiles" / "northstar" / "skills" / "shared-b"]
+    try:
+        for link in links:
+            link.symlink_to(shared, target_is_directory=True)
+        (home / "skills" / "missing-link").symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "skills.link_farm", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "skills.link_farm")
+    assert finding["status"] == "warn"
+    assert "shared target count: 1" in finding["evidence"]
+    assert "dangling targets: 1" in finding["evidence"]
+    assert "profile-1" in finding["evidence"] and "profile-2" in finding["evidence"]
+    assert str(shared) not in result.stdout and "northstar" not in result.stdout
+
+
+def test_gateway_external_volume_paths_are_warned_with_approval_plan_on_macos(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "job-001": {"id": "job-001", "name": "secret-title", "prompt": "secret-prompt",
+                    "enabled": True, "workdir": "/Volumes/synthetic-volume/work",
+                    "script": "/Volumes/synthetic-volume/run.py"}
+    }}), encoding="utf-8")
+    try:
+        (home / "skills" / "external-skill").symlink_to(
+            "/Volumes/synthetic-volume/skill", target_is_directory=True
+        )
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "gateway.external_volume_paths", "--json")
+
+    assert result.returncode == 0, result.stderr
+    findings = [item for item in json.loads(result.stdout)["findings"]
+                if item["id"] == "gateway.external_volume_paths"]
+    if sys.platform == "darwin":
+        finding = findings[0]
+        assert finding["status"] == "warn"
+        assert finding["severity"] == "low"
+        assert finding["fix_plan"]["requires_approval"] is True
+        assert "external-mount profile count: 1" in finding["evidence"]
+    else:
+        assert any(item["status"] == "unsupported" and "TCC-protected location" in item["evidence"]
+                   for item in findings)
+    assert "secret-title" not in result.stdout and "secret-prompt" not in result.stdout
+    assert "/Volumes/synthetic-volume" not in result.stdout
+
+
+def test_cron_job_health_reports_issues_without_job_names_or_prompts(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    marker = "PRIVATE JOB TITLE SEED"
+    prompt = "PRIVATE PROMPT SEED"
+    payload = {"jobs": {
+        "job-safe-id-1": {"id": "job-safe-id-1", "name": marker, "prompt": prompt,
+                          "enabled": True, "state": "scheduled", "last_status": "error",
+                          "last_delivery_error": "private delivery detail",
+                          "next_run_at": "2000-01-01T00:00:00+00:00",
+                          "schedule": {"kind": "interval", "minutes": 30},
+                          "workdir": "/missing/workdir", "script": "/missing/script.py"},
+        "job-safe-id-2": {"id": "job-safe-id-2", "name": "paused title", "prompt": "paused prompt",
+                          "enabled": False, "state": "paused", "last_status": None,
+                          "schedule": {"kind": "interval", "minutes": 10}},
+    }}
+    (home / "cron" / "jobs.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "warn"
+    assert "enabled job errors: 1" in finding["evidence"]
+    assert "delivery errors: 1" in finding["evidence"]
+    assert "stale scheduled jobs: 1" in finding["evidence"]
+    assert "missing file references: 2" in finding["evidence"]
+    assert "paused jobs: 1" in finding["evidence"]
+    assert marker not in result.stdout and prompt not in result.stdout
+    assert "private delivery detail" not in result.stdout
+
+
+def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n"
+        "  missing-local:\n"
+        "    command: emh-nonexistent-command\n"
+        "    args: [--token, SECRET-ARG]   \n"
+        "    env: {API_KEY: SECRET-ENV}\n"
+        "  remote-http:\n"
+        "    url: " + "https" + "://example.invalid/mcp\n"
+        "    headers: {Authorization: SECRET-HEADER}\n",
+        encoding="utf-8",
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "mcp.servers", "--json")
+
+    assert result.returncode == 0, result.stderr
+    assert {item["id"] for item in json.loads(result.stdout)["findings"]} == {"mcp.servers"}
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "mcp.servers")
+    assert finding["status"] == "warn"
+    assert "stdio servers: 1" in finding["evidence"]
+    assert "unresolved commands: 1" in finding["evidence"]
+    assert "HTTP servers: 1" in finding["evidence"]
+    assert "emh-nonexistent-command" in finding["evidence"]
+    for secret in ("SECRET-ARG", "SECRET-ENV", "SECRET-HEADER", "Authorization"):
+        assert secret not in result.stdout
+
+
+def test_scoped_stdlib_yaml_reader_handles_realistic_mcp_and_config_drift(tmp_path, monkeypatch):
+    import builtins
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+    command = Path(sys.executable).as_posix()
+
+    def realistic_config(model_name, binary):
+        endpoint = "https" + "://example.invalid/mcp"
+        return f"""# Unrelated provider data is intentionally rich YAML.
+providers:
+  custom:
+    setup:
+      features: [tools, 'quoted, value']
+      headers: &provider_headers {{X-Header: 'synthetic'}}
+  secondary:
+    headers: *provider_headers
+model:
+  provider: 'openai' # allowlisted key
+  default: '{model_name}'
+toolsets:
+  enabled: [filesystem, 'terminal']
+terminal:
+  backend: local
+memory:
+  provider: sqlite
+approvals:
+  mode: confirm
+delegation:
+  model: small
+mcp_servers: # only this block is inspected for MCP
+  local-one:
+    command: &local_command '{binary}'
+    args: &shared_args ['-m', 'server', 'not-secret-output'] # ignored
+    env: {{API_KEY: 'not-secret-output'}}
+  local-two:
+    command: *local_command
+    args: *shared_args
+    type: stdio
+  remote-http:
+    url: '{endpoint}'
+    transport: streamable-http
+    headers: {{Authorization: 'not-secret-output'}}
+""".replace("\n", "\r\n")
+
+    (home / "config.yaml").write_text(realistic_config("model-alpha", command), encoding="utf-8")
+    profile_home = home / "profiles" / "northstar"
+    (profile_home / "config.yaml").write_text(
+        realistic_config("model-beta", "emh-nonexistent-command"), encoding="utf-8"
+    )
+    module = load_check()
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+    good = module._check_mcp_servers(home, "profile-1", [], [])
+    warning = module._check_mcp_servers(profile_home, "profile-2", [], [])
+    drift = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    assert good["status"] == "pass"
+    assert "stdio servers: 2" in good["evidence"]
+    assert "HTTP servers: 1" in good["evidence"]
+    assert warning["status"] == "warn"
+    assert "unresolved commands: 1" in warning["evidence"]
+    assert drift["status"] == "warn"
+    assert "selected model" in drift["evidence"]
+    assert "model-alpha" not in str((good, warning, drift))
+    assert "not-secret-output" not in str((good, warning, drift))
+
+
+def test_config_drift_stdlib_matches_pyyaml_for_realistic_anchored_configs(tmp_path, monkeypatch):
+    import builtins
+    import yaml
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    profile_home = home / "profiles" / "northstar"
+    module = load_check()
+
+    def realistic_config(model_name, toolset_name, backend, memory_provider, delegation_model,
+                         provider_name, approval_mode):
+        return f"""# Shape follows Hermes config examples; values are synthetic.
+providers:
+  fixture-provider:
+    models:
+      - name: 'fixture-model'
+        capabilities: [tools, 'quoted, value']
+        options: {{temperature: 0.2, regions: [one, two]}}
+toolset_defaults: &drift_toolsets
+  enabled:
+    - filesystem
+    - '{toolset_name}'
+  extensions:
+    - name: 'fixture-extension'
+      settings: {{flags: [a, b], active: true}}
+  notes: |
+    this unrelated anchored value may contain: colons and # markers
+model:
+  provider: &drift_provider '{provider_name}' # quoted scalar + comment
+  default: '{model_name}'
+  routing:
+    candidates:
+      - name: 'fallback'
+        weights: [1, 2]
+      - {{name: 'secondary', settings: {{enabled: true}}}}
+toolsets: *drift_toolsets
+terminal:
+  cwd: '/work/project # not a comment'
+  backend: '{backend}'
+  environments:
+    - [development, 'quoted, item']
+memory:
+  provider: '{memory_provider}'
+  extensions: {{indexes: [primary, secondary]}}
+approvals:
+  mode: '{approval_mode}'
+  rules:
+    - {{name: 'fixture-rule', actions: [read, write]}}
+delegation:
+  model: '{delegation_model}'
+  fallbacks:
+    - provider: 'fixture-provider'
+      model: 'fixture-small'
+notes: |
+  unrelated block scalar may contain: colons and # markers
+  : this is block text, not an empty YAML mapping key
+  this block text has an unmatched ' quote
+"""
+
+    contents = (
+        realistic_config("fixture-large-a", "terminal", "local", "sqlite", "fixture-small-a",
+                         "fixture-provider-a", "confirm"),
+        realistic_config("fixture-large-b", "browser", "container", "memory-store", "fixture-small-b",
+                         "fixture-provider-b", "review"),
+    )
+    for target_home, content in zip((home, profile_home), contents):
+        (target_home / "config.yaml").write_bytes(content.replace("\n", "\r\n").encode("utf-8"))
+
+    expected = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+    fallback = module._check_config_drift(
+        [home, profile_home], ["profile-1", "profile-2"], [], []
+    )
+
+    expected_keys = (
+        "model provider", "selected model", "enabled toolsets", "terminal backend",
+        "memory provider", "approval mode", "delegation model",
+    )
+    assert expected["status"] == "warn"
+    assert all(key in expected["evidence"] for key in expected_keys)
+    assert fallback["status"] == expected["status"]
+    assert fallback["evidence"] == expected["evidence"]
+
+
+def test_malformed_mcp_servers_block_is_unknown_without_pyyaml(tmp_path, monkeypatch):
+    import builtins
+
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    malformed = "providers:" + chr(10) + "  irrelevant: [one, two]" + chr(10)
+    malformed += "mcp_servers:" + chr(10) + "  malformed entry" + chr(10)
+    malformed += "    command: python3" + chr(10)
+    (home / "config.yaml").write_text(malformed, encoding="utf-8")
+    module = load_check()
+    original_import = builtins.__import__
+
+    def without_pyyaml(name, *args, **kwargs):
+        if name == "yaml":
+            raise ImportError("PyYAML intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
+
+    finding = module._check_mcp_servers(home, "profile-1", [], [])
+
+    assert finding["status"] == "unknown"
+
+
+def test_mcp_servers_without_config_has_no_entries_not_unknown(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    module = load_check()
+
+    finding = module._check_mcp_servers(home, "profile-1", [], [])
+
+    assert finding["status"] == "pass"
+    assert "stdio servers: 0" in finding["evidence"]
+    assert "HTTP servers: 0" in finding["evidence"]
+
+
+def test_auth_expiry_reports_metadata_only_by_provider(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    soon = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    payload = {
+        "version": 1,
+        "providers": {
+            "synthetic-expired": {("access" + "_token"): "SECRET-ACCESS-TOKEN", "email": "person@example.invalid",
+                                  "expires_at": "2000-01-01T00:00:00+00:00"},
+            "synthetic-soon": {("refresh" + "_token"): "SECRET-REFRESH-TOKEN", "account_id": "PRIVATE-ID",
+                                "expires_at": soon},
+            "synthetic-no-expiry": {("access" + "_token"): "SECRET-NO-EXPIRY"},
+        },
+    }
+    (home / "auth.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "auth.expiry", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "auth.expiry")
+    assert finding["status"] == "warn"
+    assert "synthetic-expired: past" in finding["evidence"]
+    assert "synthetic-soon: within 7 days" in finding["evidence"]
+    assert "synthetic-no-expiry: no expiry timestamp" in finding["evidence"]
+    for secret in ("SECRET-ACCESS-TOKEN", "SECRET-REFRESH-TOKEN", "SECRET-NO-EXPIRY", "person@example.invalid", "PRIVATE-ID"):
+        assert secret not in result.stdout
+
+
+def test_state_db_wal_warns_above_threshold_using_metadata_only(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=(), with_wal=False)
+    wal_path = home / "state.db-wal"
+    wal_path.touch()
+    wal_path.touch()
+    with wal_path.open("r+b") as handle:
+        handle.truncate(256 * 1024 * 1024 + 1)
+    before = wal_path.stat()
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "state.db.wal", "--json")
+
+    after = wal_path.stat()
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "state.db.wal")
+    assert finding["status"] == "warn"
+    assert "WAL size: {} bytes".format(256 * 1024 * 1024 + 1) in finding["evidence"]
+    assert "Database size:" in finding["evidence"]
+    assert before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+
+
+def test_config_drift_single_profile_is_unsupported_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "config.yaml").write_text("model:\n  provider: openai\n", encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "profiles.config_drift", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "profiles.config_drift")
+    assert finding["status"] == "unsupported"
+    assert report["summary"]["counts"]["unsupported"] == 1
+
+
+def test_shared_skill_target_without_other_issues_is_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    shared = tmp_path / "shared-skill"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("synthetic", encoding="utf-8")
+    try:
+        (home / "skills" / "shared-a").symlink_to(shared, target_is_directory=True)
+        (home / "profiles" / "northstar" / "skills" / "shared-b").symlink_to(shared, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "skills.link_farm", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "skills.link_farm")
+    assert finding["status"] == "pass"
+    assert "shared target count: 1" in finding["evidence"]
+
+
+def test_paused_cron_jobs_without_issues_are_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "paused-id": {"id": "paused-id", "state": "paused", "enabled": False,
+                      "schedule": {"kind": "interval", "minutes": 10}}
+    }}), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "pass"
+    assert "paused jobs: 1" in finding["evidence"]
+
+
+def test_gateway_external_mount_finding_uses_allowed_status_on_non_macos(tmp_path, monkeypatch):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "mount-id": {"workdir": "/synthetic-mount/work"}
+    }}), encoding="utf-8")
+    module = load_check()
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "_gateway_runner_present", lambda: False)
+    monkeypatch.setattr(module, "_is_external_mount_path", lambda path: True)
+
+    findings = module._check_gateway_external_paths([home], ["profile-1"], [], [])
+    summary = module._summary(findings)
+
+    assert [item["status"] for item in findings] == ["warn", "unsupported"]
+    assert summary["counts"]["warn"] == 1
+    assert summary["counts"]["unsupported"] == 1

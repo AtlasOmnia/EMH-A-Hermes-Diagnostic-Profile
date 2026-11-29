@@ -10,12 +10,12 @@ For a plain-language introduction, see [docs/user-guide.md](docs/user-guide.md).
 
 Its purpose is to diagnose, triage, safely repair, verify, and document Hermes Agent failures across profiles, memory, Kanban, plugins, gateways, providers, skills, sessions, tools, CLI/TUI/Desktop, updates, rescue media, and supported environments.
 
-Distribution version: `0.3.1`.
+Distribution version: `0.4.0`.
 
 ## Start here
 
 1. Install EMH into a disposable Hermes home using the safe example below.
-2. Start `hermes --profile emh chat`, then type `setup` so EMH can explain the optional integrations and ask for consent for each one.
+2. Start `hermes --profile emh chat`, then type `setup` so `emh-triage` can explain optional integrations and ask for consent for each one.
 3. Describe the problem in plain language. EMH begins with safe, read-only investigation and labels what it knows.
 
 EMH starts with safe, read-only investigation. Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it.
@@ -47,7 +47,7 @@ Read `SOUL.md` and the installed skills before invoking the profile. No provider
 
 ## First use: run `setup`
 
-After installing EMH, **run or type `setup` on your first use**. This launches `emh-orientation`, which explains the optional nightly health and repository update checks, asks for consent for each integration, and records your choices.
+After installing EMH, **run or type `setup` on your first use**. `emh-triage` explains the optional scheduled checks, asks for consent for each integration, and records your choices.
 
 Start an interactive EMH session and type `setup` at the prompt:
 
@@ -79,29 +79,42 @@ python3 skills/emh-release-intelligence/scripts/source_status.py --offline
 HERMES_HOME="$TEST_HERMES_HOME" hermes --profile emh chat -s emh-triage -q "Please state the nature of your Hermes emergency."
 ```
 
-Start a session with `setup` to run the `emh-orientation` skill: it explains the optional nightly health cron and repo update-check, asks for your consent per integration, and registers chosen crons on your default profile.
+Start a session with `setup` to use the triage setup reference: it explains optional scheduled checks, asks for your consent per integration, and registers chosen crons on your default profile.
 
 ## emh check
 
-The standalone `emh_check.py` runner provides a bounded, machine-readable report. It is stdlib-only and does not require Hermes to import:
+If Hermes is acting unexpectedly, start with a read-only report:
 
 ```bash
-python3 skills/emh-triage/scripts/emh_check.py --json
-python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json
-python3 skills/emh-triage/scripts/emh_check.py --all-profiles --no-hermes-exec --json
+python skills/emh-triage/scripts/emh_check.py --all-profiles
+python skills/emh-triage/scripts/emh_check.py --all-profiles --json
 ```
 
-EMH itself never writes; the Hermes CLI it invokes for version/help discovery maintains its own install lock file (`~/.hermes/installs/<id>/locks/install.lock`). The default run invokes the Hermes CLI for version and capability discovery, and `--all-profiles` also invokes `hermes profile list`; those Hermes-owned invocations may create/update that lock. Use `--no-hermes-exec` to skip every Hermes subprocess and run filesystem-only checks. In that mode, Hermes version, capability, and profile-inventory findings are `unknown` with the skip reason; local skills, cron-store, and state-file checks still run.
+The report checks cross-profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. Default mode is offline and read-only: EMH does not change profiles or contact services. Its Hermes version/help probes may update Hermes's own install lock; add `--no-hermes-exec` to skip all Hermes subprocesses.
 
-EMH does not make network requests, create temporary files, invoke native doctor commands, or open the database during the default checks. It reads `jobs.json` only to validate its structure and count jobs; `state.db` and its WAL are inspected by file metadata only. Profile traversal is limited to the default target unless you explicitly select profiles.
+Treat `warn` and `fail` as items to review. `unknown` and `unsupported` mean EMH could not confirm the result; they do not mean healthy. Make changes only through a finding's `fix_plan`, after explicit approval. EMH does not repair issues automatically.
 
-The opt-in `--native` mode runs Hermes doctor and cron doctor commands for each selected target. Those commands may make network calls and create a transient file; the output includes this disclosure. Native mode does not use `--fix` or `--live`.
+The separate log scanner reads bounded log tails offline and reports redacted signature findings, not raw log lines:
+
+```bash
+python skills/emh-triage/scripts/emh_logscan.py --all-profiles --json
+```
+
+`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, changed, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+
+To schedule it as a no-agent job, copy `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, and `emh_redact.py` into `<HERMES_HOME>/scripts/`, and copy `skills/emh-triage/signatures/log_signatures.json` to `<HERMES_HOME>/signatures/log_signatures.json`. Keep the helper files beside each other and the signature file at that path. Then run:
+
+```bash
+hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local
+```
+
+This runs the script directly without a model call. Check `hermes cron create --help` for the installed options before scheduling. On macOS, keep the script and helper files on the internal disk, not an external volume; the gateway may not be able to read external volumes.
 
 ## Optional scheduled checks: cost and data access
 
 The `setup` flow may offer two optional jobs on the default profile. Each requires separate consent. Every run is a billed model call on the default profile's configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4-5 weekly runs, approximately 34-35 billed calls per month. The monetary cost depends on the configured provider/model and usage.
 
-- **Nightly health check** — daily at 03:00 (`0 3 * * *`). It reads `$HERMES_HOME/memories/MEMORY.md`, `$HERMES_HOME/memories/USER.md`, `$HERMES_HOME/state.db`, `$HERMES_HOME/cron/jobs.json`, and `$HERMES_HOME/cron/executions.db`; it also inspects bounded output from `hermes status`, `hermes doctor`, `hermes memory status`, and `hermes cron status`, and checks storage sizes/free space. Mnemosyne stats are read only when its executable exists; retention script/log data are read only when both paths are explicitly configured. Default Hermes `SessionDB` retention needs no separate prune script or log.
+- **Nightly health check** — daily at 03:00 (`0 3 * * *`). It reads bounded `emh check --json` findings plus bounded excerpts/metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention script/log data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity/live check remains a separate opt-in action.
 - **Repo update-check** — Mondays at 04:00 (`0 4 * * 1`). It reads the installed distribution version, the recorded source's latest commit, and the `CHANGELOG` delta, then reports availability without applying updates.
 
 Neither job is registered unless you consent to that specific job. The provider's actual per-call price is not estimated here.
@@ -133,28 +146,16 @@ Official documentation is authoritative: https://hermes-agent.nousresearch.com/d
 
 ### Skill inventory and version policy
 
-The distribution contains exactly eighteen class-level skills. Two untouched v0.1 skills remain at `0.1.0`; sixteen v0.2 skills are `0.2.0`. The mixed map is intentional: a skill version changes only when that skill adopts the complete v0.2 workflow and safety contract.
+The distribution contains exactly six class-level skills. All six use the v0.2 contract at `0.2.0`. The six entrypoints interpret EMH and native Hermes evidence, route to the narrowest relevant domain reference, and avoid re-describing doctor-owned checks.
 
 | Skill | Version | Scope |
 | --- | --- | --- |
-| `emh-triage` | `0.1.0` | Unknown or mixed Hermes failures and case routing |
-| `emh-memory-diagnostics` | `0.2.0` | Built-in and external memory behavior |
-| `emh-kanban-diagnostics` | `0.2.0` | Queue, dispatcher, worker, and run state |
-| `emh-plugin-diagnostics` | `0.2.0` | Backend and Desktop plugin boundaries |
-| `emh-gateway-diagnostics` | `0.2.0` | Messaging gateway and delivery paths |
-| `emh-provider-diagnostics` | `0.2.0` | Provider, model, endpoint, and fallback state |
-| `emh-profile-session-skill-diagnostics` | `0.2.0` | Profile, session, skill discovery, and context |
-| `emh-release-intelligence` | `0.1.0` | Read-only installed-versus-official release comparison |
-| `emh-interface-diagnostics` | `0.2.0` | Classic CLI, TUI, and Desktop interface layers |
-| `emh-tool-runtime-diagnostics` | `0.2.0` | Tool discovery through result shaping |
-| `emh-environment-diagnostics` | `0.2.0` | Host/platform and execution-backend separation |
-| `emh-update-recovery` | `0.2.0` | Update readiness, failure classification, and rollback planning |
-| `emh-state-db-diagnostics` | `0.2.0` | Safe state.db, SQLite, FTS, WAL, and session persistence diagnosis with approval-gated recovery orchestration |
-| `emh-nightly-self-check` | `0.2.0` | Recurring read-only nightly health sweep (core, sessions, retention, memory, storage, cron fleet) |
-| `emh-orientation` | `0.2.0` | First-run consent flow: nightly health cron and repo update-check on the default profile |
-| `emh-rescue-media` | `0.2.0` | Build/refresh/deploy USB rescue media: redacted baseline, stdlib-only break-glass collector, encrypted patient snapshot, narrowest-repair recovery |
-| `emh-reddit-json` | `0.2.0` | Read-only public Reddit listings, searches, threads, comments, and rules as bounded JSON evidence |
-| `emh-github-publishing` | `0.2.0` | Confirmed, redacted GitHub issue or pull-request candidates with separate local, push, issue/PR, merge, and cleanup approvals |
+| `emh-triage` | `0.2.0` | Entry: interpret `emh check` JSON and native doctor evidence, label confidence, choose a safe route, and request consent |
+| `emh-runtime` | `0.2.0` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
+| `emh-gateway` | `0.2.0` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
+| `emh-extensions` | `0.2.0` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
+| `emh-rescue-media` | `0.2.0` | Preservation-first state recovery and standalone rescue-media workflows |
+| `emh-release-intelligence` | `0.2.0` | Offline version/regression comparison, update recovery, and bounded community evidence |
 
 ## License
 

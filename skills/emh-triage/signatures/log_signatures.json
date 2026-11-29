@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "signatures": [
+    {
+      "id": "provider_auth_401",
+      "title": "Provider authentication rejected",
+      "regex": "\\b(?:HTTP\\s{1,4})?401\\b|\\b401\\s{1,8}Unauthorized\\b|\\binvalid[ _-]?API[ _-]?key\\b|\\bauthentication\\s{1,8}failed\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A provider rejected the configured credential or authentication context.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "agent/agent_init.py"
+    },
+    {
+      "id": "provider_forbidden_403",
+      "title": "Provider authorization denied",
+      "regex": "\\b(?:HTTP\\s{1,4})?403\\b|\\b403\\s{1,8}Forbidden\\b|\\bpermission\\s{1,8}denied\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The provider understood the request but denied access to the account, resource, or workspace.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "agent/agent_init.py"
+    },
+    {
+      "id": "provider_rate_limit_429",
+      "title": "Provider rate limited requests",
+      "regex": "\\b(?:HTTP\\s{1,4})?429\\b|\\bToo\\s{1,4}Many\\s{1,4}Requests\\b|\\brate[ -]?limit(?:ed|ing)?\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The provider is throttling requests; the limit may be per model, credential, or time window.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "agent/credential_pool_model_cooldowns.py"
+    },
+    {
+      "id": "provider_quota_exhausted",
+      "title": "Provider quota or usage exhausted",
+      "regex": "\\binsufficient[_ -]?quota\\b|\\bquota\\s{1,8}(?:exceeded|exhausted)\\b|\\bout of extra usage\\b|\\bbilling limit reached\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The provider reports an exhausted quota, balance, or plan allowance rather than a transient transport failure.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "cron/quota_hold.py"
+    },
+    {
+      "id": "model_not_found",
+      "title": "Provider model not found",
+      "regex": "\\bmodel.{0,48}(?:not found|does not exist|unknown model)\\b|\\bmodel_not_found\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The configured model name or provider route is unavailable to the selected account.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "providers/base.py"
+    },
+    {
+      "id": "context_length_exceeded",
+      "title": "Request exceeded model context limits",
+      "regex": "\\b(?:context length|maximum context|context window|token limit).{0,48}(?:exceed(?:ed|s)?|too large|maximum)\\b|\\bcontext_length_exceeded\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The request exceeded a model or provider input limit; the exact limit can vary by model and route.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "gateway/run_turn_hygiene.py"
+    },
+    {
+      "id": "provider_timeout",
+      "title": "Provider request timed out",
+      "regex": "\\b(?:APITimeoutError|ConnectTimeout|ReadTimeout)\\b|\\bprovider.{0,32}timed out\\b|\\brequest timed out\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The provider connection or response exceeded its configured time budget.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "providers/base.py"
+    },
+    {
+      "id": "tool_timeout",
+      "title": "Tool call timed out",
+      "regex": "\\btool call.{0,40}timed out\\b|\\btool timeout\\b|\\btool execution timed out\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A tool invocation exceeded its execution budget; this may be a slow tool or an unreachable dependency.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "agent/agent_init.py"
+    },
+    {
+      "id": "delegation_failure",
+      "title": "Subagent delegation failed or timed out",
+      "regex": "\\b(?:subagent|delegation).{0,40}(?:failed|failure|timed out|timeout)\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A delegated task failed to complete; inspect its bounded error and available delegation capacity.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "plugins/delegation/default/__init__.py"
+    },
+    {
+      "id": "mcp_start_failure",
+      "title": "MCP server failed to start",
+      "regex": "\\bMCP.{0,48}(?:failed to start|failed to initialize|could not start|server exited)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "An MCP child process or connection did not reach a usable startup state.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "tools/mcp_tool_discovery.py"
+    },
+    {
+      "id": "mcp_connection_closed",
+      "title": "MCP connection closed unexpectedly",
+      "regex": "\\bMCP.{0,32}connection closed\\b|\\bConnection closed.{0,32}MCP\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The MCP transport closed before the server call completed; child stderr may contain the specific cause.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "tools/mcp_tool_transport.py"
+    },
+    {
+      "id": "plugin_import_error",
+      "title": "Plugin import failed",
+      "regex": "\\bplugin.{0,48}(?:ImportError|ModuleNotFoundError|failed to import|import failed)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A plugin module could not be imported or initialized in its host process.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "plugins/plugin_loader.py"
+    },
+    {
+      "id": "provider_plugin_refused",
+      "title": "Provider plugin was refused",
+      "regex": "\\b(?:refusing|refused|failed).{0,24}load.{0,24}provider plugin\\b|\\bprovider plugin.{0,24}(?:failed|refused)\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "Hermes declined to load a provider plugin, often because validation or trust checks failed.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "providers/__init__.py"
+    },
+    {
+      "id": "skill_load_failure",
+      "title": "Skill could not be loaded",
+      "regex": "\\bfailed to parse skill file\\b|\\bskill.{0,32}(?:failed to load|load failed|could not load|invalid YAML)\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A skill file failed parsing or loading; unrelated skills may still load successfully.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "agent/prompt_builder.py"
+    },
+    {
+      "id": "cron_delivery_failure",
+      "title": "Cron delivery failed",
+      "regex": "\\bJob.{0,48}(?:delivery error|failed to deliver|delivery failed)\\b|\\bcron.{0,32}delivery failed\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A scheduled run could not deliver its result to the configured target.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "cron/scheduler_delivery.py"
+    },
+    {
+      "id": "cron_run_failure",
+      "title": "Cron job execution failed",
+      "regex": "\\bcron job execution failed\\b|\\bcron.{0,32}(?:job failed|execution error|timed out)\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "A scheduled job execution did not complete successfully; distinguish agent/provider failures from script failures.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "cron/scheduler.py"
+    },
+    {
+      "id": "gateway_telegram_auth",
+      "title": "Telegram gateway authentication failed",
+      "regex": "\\bTelegram.{0,48}(?:401|unauthorized|invalid token|authentication failed)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The Telegram gateway rejected its bot credential or authentication request.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "plugins/platforms/telegram/adapter.py"
+    },
+    {
+      "id": "gateway_discord_auth",
+      "title": "Discord gateway authentication failed",
+      "regex": "\\bDiscord.{0,48}(?:401|403|unauthorized|invalid token|authentication failed)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The Discord gateway rejected its bot credential or authentication request.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "plugins/platforms/discord/adapter.py"
+    },
+    {
+      "id": "sqlite_locked",
+      "title": "SQLite database is locked",
+      "regex": "\\b(?:database is locked|database table is locked|SQLITE_BUSY|sqlite.{0,24}database is locked)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "SQLite could not complete an operation because a database or table remained busy or locked.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "persistence/sqlite/_state/errors.py"
+    },
+    {
+      "id": "sqlite_io_error",
+      "title": "SQLite storage I/O or corruption error",
+      "regex": "\\b(?:disk I/O error|database disk image is malformed|file is not a database|SQLITE_CORRUPT)\\b",
+      "severity": "critical",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "SQLite reported storage I/O failure or structural corruption; preserve the database and WAL bundle before any recovery action.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "persistence/sqlite/_state/errors.py"
+    },
+    {
+      "id": "filesystem_permission_tcc",
+      "title": "Operating-system file access was denied",
+      "regex": "\\b(?:TCC.{0,32}Operation not permitted|Operation not permitted|Permission denied)\\b",
+      "severity": "medium",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "The operating system denied a file or process operation; on macOS this may reflect privacy controls, but the signature alone does not prove TCC is the cause.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "hermes_logging.py"
+    },
+    {
+      "id": "compression_failure",
+      "title": "Context compression or compaction failed",
+      "regex": "\\b(?:context compression|compression|compressor|compaction).{0,40}(?:failed|failure|error|exception)\\b",
+      "severity": "high",
+      "applies_to": ["*.log", "*.log.[0-9]*"],
+      "explanation": "Context compression or compaction failed; preserve the session and inspect the relevant compressor error before retrying.",
+      "fix_plan": null,
+      "docs": null,
+      "source": "gateway/session_mutation_compress.py"
+    }
+  ]
+}

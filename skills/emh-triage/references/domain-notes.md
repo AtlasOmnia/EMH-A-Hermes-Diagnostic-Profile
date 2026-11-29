@@ -1,0 +1,31 @@
+# Triage domain notes
+
+## Entry and consent
+
+`emh-triage` is the single intake/setup route. A `setup` request explains optional scheduled checks, provider cost and data access, asks for consent separately for each integration/job, and records only the resulting configuration the operator approved. Never create a schedule just because setup was invoked. Notification-bearing jobs belong to the profile that owns the delivery token; use the default profile only when the operator explicitly chose its channel. Do not imply a job-level toolset restriction that Hermes does not support.
+
+For any check, preserve the selected home/profile scope. The default `emh check --json` is offline, read-only, bounded, and does not contact network services or create a temp file. `--no-hermes-exec` suppresses Hermes subprocesses and returns `unknown` for information it cannot retrieve. `--all-profiles` expands the scope and can expose more metadata; use only when requested. `--native` invokes native doctor commands per selected profile: disclose connectivity, subprocess and transient-file behavior first, get consent, and never add `--fix` or `--live` implicitly.
+
+The report's `pass`, `warn`, `fail`, `unsupported`, and `unknown` describe individual findings, not a global verdict. `unsupported` means the installed surface lacks the check; `unknown` means the check could not establish state. Neither is healthy. Preserve finding ID, profile scope, provenance, redacted evidence and existing `fix_plan`; do not infer a repair from title text alone. A `pass` does not prove the active session, another home, extension execution, recipient delivery or a whole fleet is healthy.
+
+## Native doctor boundary
+
+Native `hermes doctor` checks one HERMES_HOME per invocation and emits human-readable output rather than EMH's stable cross-profile JSON schema. Its checks already include install/config/platform readiness, providers/auth and optional connectivity, state DB/FTS/WAL, cron store, gateway supervision, profiles, Skills Hub, memory provider, plugin update state, tool availability, security and some execution backends. Its ordinary invocation may perform connectivity probes and create/remove a transient file; `--live` expands live checks. Native `--fix` runs Hermes-owned repairs and may mutate state.
+
+Prefer the native result for a doctor-owned finding; EMH should explain its scope and side effects, not reproduce the check or repair. When an exact supported repair exists, offer `hermes doctor --fix` as a consent-gated plan. A clean doctor exit does not prove unexamined profiles, session schemas, live deliveries, desktop UI reachability or an end-to-end extension call.
+
+Use native siblings only for the failure they own: `hermes cron doctor` for scheduled-job state and `hermes plugins doctor` for one plugin's runtime validation. Hook, MCP, skill-audit and security-scan functions may have execution or network effects, but the installed v0.23.5 help snapshot exposes only their root routes, not dedicated doctor/test/audit subcommands. Do not invent a command; check current installed help and official documentation before describing a newer route. Plugin validation can load code; hook smoke tests may execute configured commands; MCP connection checks contact the selected server. Present these as separate consent boundaries, not default offline checks.
+
+## Setup and scheduled-check handoff
+
+When `setup` offers scheduled work, explain that every scheduled agent run is a billed model call on the selected provider and that each prompt and its results are sent to that provider. State the expected frequency and local files/metadata requested; do not estimate money without provider/model pricing. Each job needs separate opt-in, must be read-only, and must not direct automatic repair. A recurring read-only check should consume bounded `emh check --json` results rather than cloning doctor checks; native checks remain a separately authorized differential probe. Stop if a prompt would read raw memory/log contents, send unreviewed dumps, or silently widen to other profiles.
+
+The optional nightly job is scheduled for 03:00 (`0 3 * * *`); the weekly source check is Monday at 04:00 (`0 4 * * 1`). If both are enabled, estimate 30 nightly plus 4-5 weekly runs (about 34-35 billed calls each month); monetary cost depends on the selected provider/model and usage. Before either consent, name the read surface: nightly checks may inspect `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, `cron/executions.db`, bounded status output and explicitly configured retention paths; the weekly check reads installed version, recorded source revision and the `CHANGELOG` delta. No job is registered without separate consent. If retention paths are not configured, that is not an anomaly; inspect retention data only when paths are explicitly configured, and do not invent a prune script or log.
+
+Jobs belong to the profile that owns their delivery channel. A `deliver: local` job writes local output and provides no proactive notification. Each prompt must be self-contained; Hermes has no per-job toolset restriction, so do not promise tool isolation.
+
+## Publication and escalation handoff
+
+A confirmed diagnosis may produce a local redacted issue/PR draft, but posting is not diagnosis. Require separate push approval, issue or PR approval, merge approval, external-transfer approval and cleanup approval. Bind each candidate to one exact repository, branch and head; use a reviewed body file, publish one route only, then perform remote readback of the target and resulting object. Report hosted checks as green only when every required job passed on the exact candidate SHA. If no required checks exist, state `NO_REQUIRED_CHECKS`; do not present it as CI success. A successful push or draft is not evidence of a merged publication, and cleanup still needs separate approval.
+
+Support packets should include the installed version, platform/profile scope, reproduction, expected vs actual behavior, minimal redacted evidence, command/exit status and residual question. Never attach raw logs, secrets, cookies, private URLs, local paths, or an unreviewed debug dump. External contact and sending any packet require exact just-in-time approval.

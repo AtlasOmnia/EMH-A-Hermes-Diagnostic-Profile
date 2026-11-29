@@ -15,45 +15,13 @@ ROOT = Path(__file__).parents[1]
 
 REQUIRED_SKILLS = {
     "emh-triage": "skills/emh-triage/SKILL.md",
-    "emh-memory-diagnostics": "skills/emh-memory-diagnostics/SKILL.md",
-    "emh-kanban-diagnostics": "skills/emh-kanban-diagnostics/SKILL.md",
-    "emh-plugin-diagnostics": "skills/emh-plugin-diagnostics/SKILL.md",
-    "emh-gateway-diagnostics": "skills/emh-gateway-diagnostics/SKILL.md",
-    "emh-provider-diagnostics": "skills/emh-provider-diagnostics/SKILL.md",
-    "emh-profile-session-skill-diagnostics": "skills/emh-profile-session-skill-diagnostics/SKILL.md",
-    "emh-release-intelligence": "skills/emh-release-intelligence/SKILL.md",
-    "emh-interface-diagnostics": "skills/emh-interface-diagnostics/SKILL.md",
-    "emh-tool-runtime-diagnostics": "skills/emh-tool-runtime-diagnostics/SKILL.md",
-    "emh-environment-diagnostics": "skills/emh-environment-diagnostics/SKILL.md",
-    "emh-update-recovery": "skills/emh-update-recovery/SKILL.md",
-    "emh-state-db-diagnostics": "skills/emh-state-db-diagnostics/SKILL.md",
-    "emh-nightly-self-check": "skills/emh-nightly-self-check/SKILL.md",
-    "emh-orientation": "skills/emh-orientation/SKILL.md",
+    "emh-runtime": "skills/emh-runtime/SKILL.md",
+    "emh-gateway": "skills/emh-gateway/SKILL.md",
+    "emh-extensions": "skills/emh-extensions/SKILL.md",
     "emh-rescue-media": "skills/emh-rescue-media/SKILL.md",
-    "emh-reddit-json": "skills/emh-reddit-json/SKILL.md",
-    "emh-github-publishing": "skills/emh-github-publishing/SKILL.md",
+    "emh-release-intelligence": "skills/emh-release-intelligence/SKILL.md",
 }
-EXPECTED_SKILL_VERSIONS = {
-    name: "0.2.0" if name in {
-        "emh-memory-diagnostics",
-        "emh-kanban-diagnostics",
-        "emh-plugin-diagnostics",
-        "emh-gateway-diagnostics",
-        "emh-provider-diagnostics",
-        "emh-profile-session-skill-diagnostics",
-        "emh-interface-diagnostics",
-        "emh-tool-runtime-diagnostics",
-        "emh-environment-diagnostics",
-        "emh-update-recovery",
-        "emh-state-db-diagnostics",
-        "emh-nightly-self-check",
-        "emh-orientation",
-        "emh-rescue-media",
-        "emh-reddit-json",
-        "emh-github-publishing",
-    } else "0.1.0"
-    for name in REQUIRED_SKILLS
-}
+EXPECTED_SKILL_VERSIONS = {name: "0.2.0" for name in REQUIRED_SKILLS}
 REQUIRED_REFERENCES = (
     "skills/emh-triage/references/evidence-and-source-policy.md",
     "skills/emh-triage/references/safety-and-redaction.md",
@@ -84,30 +52,18 @@ def test_manifest_has_required_metadata_and_owned_paths():
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
 
     assert manifest["name"] == "emh"
-    assert manifest["version"] == "0.3.1"
+    assert manifest["version"] == "0.4.0"
     assert manifest["author"] == "Jonathan Rivera"
     assert manifest["license"] == "MIT"
     assert manifest["hermes_requires"] == ">=0.14.0"
     assert manifest["distribution_owned"] == [
         "SOUL.md",
         "skills/emh-triage/",
-        "skills/emh-memory-diagnostics/",
-        "skills/emh-kanban-diagnostics/",
-        "skills/emh-plugin-diagnostics/",
-        "skills/emh-gateway-diagnostics/",
-        "skills/emh-provider-diagnostics/",
-        "skills/emh-profile-session-skill-diagnostics/",
-        "skills/emh-release-intelligence/",
-        "skills/emh-interface-diagnostics/",
-        "skills/emh-tool-runtime-diagnostics/",
-        "skills/emh-environment-diagnostics/",
-        "skills/emh-update-recovery/",
-        "skills/emh-state-db-diagnostics/",
-        "skills/emh-nightly-self-check/",
-        "skills/emh-orientation/",
+        "skills/emh-runtime/",
+        "skills/emh-gateway/",
+        "skills/emh-extensions/",
         "skills/emh-rescue-media/",
-        "skills/emh-reddit-json/",
-        "skills/emh-github-publishing/",
+        "skills/emh-release-intelligence/",
         "skins/",
     ]
     assert manifest["skills"] == list(REQUIRED_SKILLS)
@@ -147,28 +103,16 @@ def test_installed_distribution_loader_validates_manifest_and_version_requiremen
 
     assert manifest is not None
     assert manifest.name == "emh"
-    assert manifest.version == "0.3.1"
+    assert manifest.version == "0.4.0"
     assert manifest.hermes_requires == ">=0.14.0"
     assert manifest.distribution_owned == [
         "SOUL.md",
         "skills/emh-triage",
-        "skills/emh-memory-diagnostics",
-        "skills/emh-kanban-diagnostics",
-        "skills/emh-plugin-diagnostics",
-        "skills/emh-gateway-diagnostics",
-        "skills/emh-provider-diagnostics",
-        "skills/emh-profile-session-skill-diagnostics",
-        "skills/emh-release-intelligence",
-        "skills/emh-interface-diagnostics",
-        "skills/emh-tool-runtime-diagnostics",
-        "skills/emh-environment-diagnostics",
-        "skills/emh-update-recovery",
-        "skills/emh-state-db-diagnostics",
-        "skills/emh-nightly-self-check",
-        "skills/emh-orientation",
+        "skills/emh-runtime",
+        "skills/emh-gateway",
+        "skills/emh-extensions",
         "skills/emh-rescue-media",
-        "skills/emh-reddit-json",
-        "skills/emh-github-publishing",
+        "skills/emh-release-intelligence",
         "skins",
     ]
     check_hermes_requires(manifest.hermes_requires, "0.20.0")
@@ -295,8 +239,8 @@ def test_public_version_and_weekly_changelog_contract():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert manifest["version"] == "0.3.1"
-    assert "distribution version: `0.3.1`" in readme.lower()
+    assert manifest["version"] == "0.4.0"
+    assert "distribution version: `0.4.0`" in readme.lower()
     assert "newest entries are public release notes" in changelog.lower()
     assert "weekly" in changelog.lower()
     assert "unreleased" in changelog.lower()
@@ -386,11 +330,11 @@ def test_readme_documents_exact_inventory_and_mixed_version_policy():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     lower = readme.lower()
 
-    assert "distribution version: `0.3.1`" in lower
+    assert "distribution version: `0.4.0`" in lower
     assert all(f"`{name}`" in readme for name in REQUIRED_SKILLS)
-    assert "untouched v0.1 skills remain at `0.1.0`" in lower
-    assert "sixteen v0.2 skills are `0.2.0`" in lower
-    assert "exactly eighteen class-level skills" in lower
+    assert "six class-level skills" in lower
+    assert "all six use the v0.2 contract at `0.2.0`" in lower
+    assert "exactly six class-level skills" in lower
     assert "only the named `emh-*` skill directories" in lower
     assert "generic github operator overlays are not public payload" in lower
     assert "issue, push, pr, and merge remain separate approvals" in lower

@@ -34,7 +34,7 @@ _ASSIGNMENT_PREFIX = re.compile(
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
-_PHONE = re.compile(r"(?<!\w)\+?[\d ()\-]{10,25}(?!\w)")
+_PHONE = re.compile(r"(?<!\w)(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\w)")
 _EMAIL = re.compile(r"(?i)(?<![\w@])([\w.+-]+@[\w.-]+\.[a-z]{2,})(?![\w@])")
 _URL_TOKEN = re.compile(r'''(?i)\bhttps?://[^\s<>'"`,;)}]+''')
 _URI_SCHEME = re.compile(r"(?i)(?<![A-Za-z0-9.+-])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://")

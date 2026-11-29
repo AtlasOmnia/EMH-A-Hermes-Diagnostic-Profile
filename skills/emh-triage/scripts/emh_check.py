@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -18,8 +19,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 sys.dont_write_bytecode = True
 
 from emh_redact import local_host_identifiers, redact
+from emh_logscan import scan_logs
 
-EMH_VERSION = "0.3.1"
+EMH_VERSION = "0.4.0"
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_MARKER = b"\n[OUTPUT TRUNCATED]"
 COMMAND_TIMEOUT_SECONDS = 15
@@ -35,9 +37,17 @@ CHECK_IDS = (
     "hermes.executable",
     "hermes.capabilities",
     "profiles.inventory",
+    "profiles.config_drift",
     "skills.links",
+    "skills.link_farm",
+    "gateway.external_volume_paths",
     "cron.store_readable",
+    "cron.job_health",
+    "mcp.servers",
+    "auth.expiry",
     "state.db.presence",
+    "state.db.wal",
+    "logs.signatures",
 )
 BASE_CAPABILITIES = ("profile list",)
 NATIVE_CAPABILITIES = ("doctor", "cron doctor")
@@ -614,6 +624,1316 @@ def _check_cron_store(home: Path, profile_id: str, private_ids: Sequence[Tuple[s
                     "jobs.json parsed; job count: {}.".format(len(jobs)), command, private_ids, hosts)
 
 
+def _strip_yaml_comment(text: str) -> str:
+    quote = ""
+    escaped = False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote == '"':
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index].rstrip()
+    return text.rstrip()
+
+
+def _yaml_inline_parts(text: str) -> List[str]:
+    parts, start, quote, escaped, depth = [], 0, "", False, 0
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote == '"':
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index].strip())
+            start = index + 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _yaml_scalar(raw: str):
+    value = _strip_yaml_comment(raw).strip()
+    if not value:
+        return None
+    if value[0] in "!&*|>":
+        raise ValueError("unsupported YAML scalar")
+    if value.startswith("[") and value.endswith("]"):
+        body = value[1:-1].strip()
+        return [] if not body else [_yaml_scalar(part) for part in _yaml_inline_parts(body)]
+    if value.startswith("{") and value.endswith("}"):
+        mapping = {}
+        body = value[1:-1].strip()
+        if not body:
+            return mapping
+        for part in _yaml_inline_parts(body):
+            key, separator, item = part.partition(":")
+            if not separator:
+                raise ValueError("unsupported inline YAML mapping")
+            mapping[str(_yaml_scalar(key))] = _yaml_scalar(item)
+        return mapping
+    if value[0] == '"':
+        try:
+            decoded = json.loads(value)
+            return decoded if isinstance(decoded, (str, int, float, bool)) or decoded is None else value
+        except ValueError:
+            raise ValueError("invalid quoted YAML scalar")
+    if value[0] == "'" and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    lowered = value.casefold()
+    if lowered in ("null", "~"):
+        return None
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    if re.fullmatch(r"[-+]?[0-9]+", value):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    return value
+
+
+
+CONFIG_DRIFT_PATHS = {
+    "model provider": ("model", "provider"),
+    "selected model": ("model", "default"),
+    "enabled toolsets": ("toolsets", "enabled"),
+    "terminal backend": ("terminal", "backend"),
+    "memory provider": ("memory", "provider"),
+    "approval mode": ("approvals", "mode"),
+    "delegation model": ("delegation", "model"),
+}
+
+
+MCP_CONFIG_FIELDS = frozenset(("command", "url", "type", "transport"))
+MAX_SCOPED_CONFIG_LINES = 131072
+
+
+def _read_config_text(home: Path) -> Optional[str]:
+    path = home / "config.yaml"
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not path.is_file() or info.st_size > 256 * 1024:
+            return None
+        with path.open("rb") as handle:
+            raw = handle.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            return None
+        return raw.decode("utf-8-sig")
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _scoped_yaml_lines(text: str):
+    lines = []
+    for raw in text.splitlines():
+        leading = raw[:len(raw) - len(raw.lstrip(" \t"))]
+        content = _strip_yaml_comment(raw).strip()
+        if not content or content in ("---", "..."):
+            continue
+        lines.append((len(leading), content, "\t" in leading))
+        if len(lines) > MAX_SCOPED_CONFIG_LINES:
+            raise ValueError("config line bound exceeded")
+    return lines
+
+
+def _yaml_key(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        raise ValueError("empty YAML mapping key")
+    if value.startswith('"'):
+        parsed = json.loads(value)
+        if not isinstance(parsed, str):
+            raise ValueError("YAML mapping key is not text")
+        return parsed
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'"):
+            raise ValueError("invalid quoted YAML mapping key")
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def _yaml_mapping_entry(content: str):
+    quote = ""
+    escaped = False
+    stack = []
+    expected = {"[": "]", "{": "}"}
+    for index, char in enumerate(content):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if quote == "'":
+            if char == "'":
+                if index + 1 < len(content) and content[index + 1] == "'":
+                    continue
+                quote = ""
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char in expected:
+            stack.append(expected[char])
+        elif char in ("]", "}"):
+            if not stack or stack.pop() != char:
+                raise ValueError("unbalanced YAML flow collection")
+        elif char == ":" and not stack and (index + 1 == len(content) or content[index + 1].isspace()):
+            return _yaml_key(content[:index]), content[index + 1:].strip()
+    if quote or stack:
+        raise ValueError("unterminated YAML mapping entry")
+    return None
+
+
+def _yaml_flow_parts(text: str) -> List[str]:
+    parts, start, quote, escaped, stack = [], 0, "", False, []
+    expected = {"[": "]", "{": "}"}
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+        elif quote == '"' and char == "\\":
+            escaped = True
+        elif quote == "'":
+            if char == "'":
+                if index + 1 < len(text) and text[index + 1] == "'":
+                    index += 1
+                else:
+                    quote = ""
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char in expected:
+            stack.append(expected[char])
+        elif char in ("]", "}"):
+            if not stack or stack.pop() != char:
+                raise ValueError("unbalanced YAML flow collection")
+        elif char == "," and not stack:
+            parts.append(text[start:index].strip())
+            start = index + 1
+        index += 1
+    if quote or stack:
+        raise ValueError("unterminated YAML flow collection")
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _yaml_value_anchor(raw: str):
+    value = raw.strip()
+    if not value.startswith("&"):
+        return None, value
+    match = re.match(r"^&([A-Za-z0-9_-]+)(?:[ ]+(.*))?$", value, re.DOTALL)
+    if not match:
+        raise ValueError("invalid YAML anchor")
+    return match.group(1), (match.group(2) or "").strip()
+
+
+def _yaml_target_scalar(raw: str, anchors):
+    value = _strip_yaml_comment(raw).strip()
+    if not value:
+        return None
+    anchor, value = _yaml_value_anchor(value)
+    if not value:
+        raise ValueError("YAML anchor has no inline value")
+    alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+    if alias:
+        if alias.group(1) not in anchors:
+            raise ValueError("unresolved YAML alias")
+        parsed = anchors[alias.group(1)]
+    elif value.startswith("["):
+        if not value.endswith("]"):
+            raise ValueError("invalid YAML sequence")
+        body = value[1:-1].strip()
+        parsed = [] if not body else [_yaml_target_scalar(part, anchors) for part in _yaml_flow_parts(body)]
+    elif value.startswith("{"):
+        if not value.endswith("}"):
+            raise ValueError("invalid YAML mapping")
+        body = value[1:-1].strip()
+        parsed = {}
+        if body:
+            for part in _yaml_flow_parts(body):
+                pair = _yaml_mapping_entry(part)
+                if pair is None:
+                    raise ValueError("invalid YAML flow mapping entry")
+                key, item = pair
+                if key in parsed:
+                    raise ValueError("duplicate YAML mapping key")
+                parsed[key] = _yaml_target_scalar(item, anchors)
+    else:
+        parsed = _yaml_scalar(value)
+    if anchor:
+        anchors[anchor] = parsed
+    return parsed
+
+
+def _yaml_flow_mapping(raw: str):
+    value = raw.strip()
+    if not value.startswith("{") or not value.endswith("}"):
+        raise ValueError("expected YAML flow mapping")
+    body = value[1:-1].strip()
+    if not body:
+        return []
+    pairs = []
+    seen = set()
+    for part in _yaml_flow_parts(body):
+        pair = _yaml_mapping_entry(part)
+        if pair is None:
+            raise ValueError("invalid YAML flow mapping entry")
+        key, item = pair
+        if key in seen:
+            raise ValueError("duplicate YAML mapping key")
+        seen.add(key)
+        pairs.append((key, item))
+    return pairs
+
+
+def _top_level_block(lines, key: str):
+    matches = []
+    for index, (indent, content, has_tab) in enumerate(lines):
+        if indent != 0 or has_tab:
+            continue
+        pair = _yaml_mapping_entry(content)
+        if pair is not None:
+            if pair[0] == key:
+                matches.append((index, pair[1]))
+        elif content == key or content.startswith(key + " ") or content.startswith(key + chr(9)):
+            raise ValueError("malformed targeted YAML key")
+    if len(matches) > 1:
+        raise ValueError("duplicate targeted YAML key")
+    if not matches:
+        return None
+    index, raw_value = matches[0]
+    end = index + 1
+    while end < len(lines):
+        if lines[end][0] == 0:
+            if lines[end][2]:
+                raise ValueError("tab indentation at top level")
+            break
+        end += 1
+    return index, end, raw_value
+
+
+def _parse_target_node(lines, index: int, end: int, parent_indent: int, anchors, depth: int = 0):
+    if depth > 16 or index >= end or lines[index][0] <= parent_indent:
+        raise ValueError("invalid nested YAML value")
+    indent, content, has_tab = lines[index]
+    if has_tab:
+        raise ValueError("YAML indentation uses tabs")
+    is_sequence = content == "-" or content.startswith("- ")
+    result = [] if is_sequence else {}
+    while index < end and lines[index][0] == indent:
+        current_indent, current, current_has_tab = lines[index]
+        if current_has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if is_sequence:
+            if not (current == "-" or current.startswith("- ")):
+                raise ValueError("mixed YAML sequence and mapping")
+            item_text = current[1:].strip()
+            index += 1
+            if not item_text:
+                if index < end and lines[index][0] > indent:
+                    item, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                else:
+                    item = None
+                result.append(item)
+                continue
+            item_pair = _yaml_mapping_entry(item_text)
+            if item_pair is None:
+                item = _yaml_target_scalar(item_text, anchors)
+                if index < end and lines[index][0] > indent:
+                    raise ValueError("scalar YAML sequence item has nested content")
+                result.append(item)
+                continue
+            key, raw_value = item_pair
+            item = {}
+            if raw_value:
+                item[key] = _yaml_target_scalar(raw_value, anchors)
+            elif index < end and lines[index][0] > indent:
+                item[key], index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+            else:
+                item[key] = {}
+            if index < end and lines[index][0] > indent:
+                nested, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                if not isinstance(nested, dict):
+                    raise ValueError("sequence mapping continuation is not a mapping")
+                item.update(nested)
+            result.append(item)
+        else:
+            pair = _yaml_mapping_entry(current)
+            if pair is None:
+                raise ValueError("invalid targeted YAML mapping")
+            key, raw_value = pair
+            index += 1
+            if raw_value:
+                anchor, inline = _yaml_value_anchor(raw_value)
+                if inline:
+                    parsed = _yaml_target_scalar(inline, anchors)
+                elif index < end and lines[index][0] > indent:
+                    parsed, index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+                else:
+                    parsed = None
+                if anchor:
+                    anchors[anchor] = parsed
+                result[key] = parsed
+            elif index < end and lines[index][0] > indent:
+                result[key], index = _parse_target_node(lines, index, end, indent, anchors, depth + 1)
+            else:
+                result[key] = {}
+    return result, index
+
+
+def _parse_selected_mapping_block(lines, index: int, end: int, parent_indent: int,
+                                  wanted, anchors, *, strict: bool):
+    if index >= end or lines[index][0] <= parent_indent:
+        return {}, index
+    first_indent = lines[index][0]
+    if lines[index][2]:
+        raise ValueError("YAML indentation uses tabs")
+    if lines[index][1].startswith("-"):
+        if strict:
+            raise ValueError("targeted YAML block is not a mapping")
+        return {}, end
+    result = {}
+    while index < end and lines[index][0] > parent_indent:
+        indent, content, has_tab = lines[index]
+        if has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if indent < first_indent:
+            raise ValueError("inconsistent YAML indentation")
+        if indent > first_indent:
+            raise ValueError("orphan nested YAML value")
+        pair = _yaml_mapping_entry(content)
+        if pair is None:
+            if strict:
+                raise ValueError("invalid targeted YAML mapping entry")
+            index += 1
+            while index < end and lines[index][0] > first_indent:
+                index += 1
+            continue
+        key, raw_value = pair
+        index += 1
+        if key not in wanted:
+            while index < end and lines[index][0] > first_indent:
+                index += 1
+            continue
+        if key in result:
+            raise ValueError("duplicate targeted YAML field")
+        anchor, inline = _yaml_value_anchor(raw_value)
+        if inline:
+            value = _yaml_target_scalar(inline, anchors)
+            if index < end and lines[index][0] > first_indent:
+                raise ValueError("inline YAML scalar has nested content")
+        elif index < end and lines[index][0] > first_indent:
+            value, index = _parse_target_node(lines, index, end, first_indent, anchors)
+        else:
+            value = None
+        if anchor:
+            anchors[anchor] = value
+        result[key] = value
+    return result, index
+
+
+def _parse_mcp_fields_flow(raw: str, anchors):
+    fields = {}
+    for key, value in _yaml_flow_mapping(raw):
+        if key in MCP_CONFIG_FIELDS:
+            fields[key] = _yaml_target_scalar(value, anchors)
+    return fields
+
+
+def _parse_mcp_server_inline(raw: str, anchors):
+    anchor, value = _yaml_value_anchor(raw)
+    alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+    if alias:
+        server = anchors.get(alias.group(1))
+        if not isinstance(server, dict):
+            raise ValueError("unresolved MCP server alias")
+    elif value.startswith("{"):
+        server = _parse_mcp_fields_flow(value, anchors)
+    else:
+        raise ValueError("MCP server entry is not a mapping")
+    if anchor:
+        anchors[anchor] = server
+    return server
+
+
+def _parse_mcp_servers(text: str):
+    lines = _scoped_yaml_lines(text)
+    block = _top_level_block(lines, "mcp_servers")
+    if block is None:
+        return {}
+    root_index, end, raw_value = block
+    anchors = {}
+    root_anchor, inline = _yaml_value_anchor(raw_value)
+    if inline and inline.startswith("{"):
+        servers = {}
+        for name, server_raw in _yaml_flow_mapping(inline):
+            if name in servers:
+                raise ValueError("duplicate MCP server name")
+            servers[name] = _parse_mcp_server_inline(server_raw, anchors)
+        if root_anchor:
+            anchors[root_anchor] = servers
+        return servers
+    if inline:
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", inline)
+        if alias and isinstance(anchors.get(alias.group(1)), dict):
+            return anchors[alias.group(1)]
+        parsed = _yaml_target_scalar(inline, anchors)
+        if parsed is None:
+            return {}
+        raise ValueError("mcp_servers is not a mapping")
+
+    index = root_index + 1
+    if index >= end:
+        return {}
+    server_indent = lines[index][0]
+    if server_indent <= 0 or lines[index][2] or lines[index][1].startswith("-"):
+        raise ValueError("mcp_servers block is not a mapping")
+    servers = {}
+    while index < end and lines[index][0] > 0:
+        indent, content, has_tab = lines[index]
+        if has_tab:
+            raise ValueError("YAML indentation uses tabs")
+        if indent != server_indent:
+            raise ValueError("inconsistent MCP server indentation")
+        pair = _yaml_mapping_entry(content)
+        if pair is None:
+            raise ValueError("invalid MCP server mapping entry")
+        name, raw_server = pair
+        if name in servers:
+            raise ValueError("duplicate MCP server name")
+        index += 1
+        anchor, server_value = _yaml_value_anchor(raw_server)
+        if server_value:
+            server = _parse_mcp_server_inline(server_value, anchors)
+            if index < end and lines[index][0] > server_indent:
+                raise ValueError("inline MCP server has nested content")
+        else:
+            server, index = _parse_selected_mapping_block(
+                lines, index, end, server_indent, MCP_CONFIG_FIELDS, anchors, strict=True,
+            )
+        if anchor:
+            anchors[anchor] = server
+        servers[name] = server
+    if root_anchor:
+        anchors[root_anchor] = servers
+    return servers
+
+
+def _parse_drift_flow_section(raw: str, wanted, anchors):
+    anchor, value = _yaml_value_anchor(raw)
+    if value.startswith("*"):
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", value)
+        if not alias or not isinstance(anchors.get(alias.group(1)), dict):
+            raise ValueError("unresolved config section alias")
+        section = anchors[alias.group(1)]
+    elif value.startswith("{"):
+        section = {}
+        for key, item in _yaml_flow_mapping(value):
+            if key in wanted:
+                section[key] = _yaml_target_scalar(item, anchors)
+    else:
+        return {}
+    selected = {key: section[key] for key in wanted if key in section}
+    if anchor:
+        anchors[anchor] = section
+    return selected
+
+
+def _config_drift_alias_wants(lines, wanted_by_root):
+    alias_wants = {}
+    for indent, content, has_tab in lines:
+        if indent != 0 or has_tab:
+            continue
+        pair = _yaml_mapping_entry(content)
+        if pair is None or pair[0] not in wanted_by_root:
+            continue
+        alias = re.fullmatch(r"\*([A-Za-z0-9_-]+)", pair[1].strip())
+        if alias:
+            alias_wants.setdefault(alias.group(1), set()).update(wanted_by_root[pair[0]])
+    return alias_wants
+
+
+def _scoped_yaml_anchors(lines, alias_wants):
+    """Resolve bounded YAML anchors without parsing unrelated configuration values."""
+    anchors = {}
+    for index, (indent, content, has_tab) in enumerate(lines):
+        if has_tab:
+            continue
+        entry = content[2:].strip() if content.startswith("- ") else content
+        try:
+            pair = _yaml_mapping_entry(entry)
+        except ValueError:
+            # Block scalar text and other unrelated sibling values are outside this scoped read.
+            continue
+        if pair is None:
+            continue
+        _, raw_value = pair
+        try:
+            anchor, inline = _yaml_value_anchor(raw_value)
+        except ValueError:
+            continue
+        if not anchor:
+            continue
+        if inline:
+            try:
+                parsed = _yaml_target_scalar(inline, anchors)
+            except (ValueError, TypeError, RecursionError):
+                continue
+        else:
+            end = index + 1
+            while end < len(lines) and lines[end][0] > indent:
+                end += 1
+            if end == index + 1:
+                parsed = None
+            elif anchor in alias_wants:
+                try:
+                    parsed, _ = _parse_selected_mapping_block(
+                        lines, index + 1, end, indent, alias_wants[anchor], anchors,
+                        strict=False,
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    continue
+            else:
+                try:
+                    parsed, _ = _parse_target_node(
+                        lines, index + 1, end, indent, anchors,
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    continue
+        anchors[anchor] = parsed
+    return anchors
+
+
+def _parse_config_drift_stdlib(text: str):
+    lines = _scoped_yaml_lines(text)
+    wanted_by_root = {}
+    for path in CONFIG_DRIFT_PATHS.values():
+        wanted_by_root.setdefault(path[0], set()).add(path[1])
+    result = {}
+    alias_wants = _config_drift_alias_wants(lines, wanted_by_root)
+    anchors = _scoped_yaml_anchors(lines, alias_wants)
+    for root_key, wanted in wanted_by_root.items():
+        block = _top_level_block(lines, root_key)
+        if block is None:
+            continue
+        root_index, end, raw_value = block
+        anchor, inline = _yaml_value_anchor(raw_value)
+        if inline:
+            selected = _parse_drift_flow_section(inline, wanted, anchors)
+            if anchor:
+                anchors[anchor] = selected
+        else:
+            selected, _ = _parse_selected_mapping_block(
+                lines, root_index + 1, end, 0, wanted, anchors, strict=False,
+            )
+            if anchor:
+                anchors[anchor] = selected
+        result[root_key] = selected
+    return result
+
+
+def _load_config_for_drift(home: Path):
+    text = _read_config_text(home)
+    if text is None:
+        return None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            parsed = _parse_config_drift_stdlib(text)
+        except (ValueError, TypeError, RecursionError):
+            return None
+    else:
+        try:
+            parsed = yaml.safe_load(text)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _nested_value(data, path):
+    current = data
+    for key in path:
+        if not isinstance(current, dict) or key not in current:
+            return None, False
+        current = current[key]
+    if current is None or isinstance(current, (dict, list)) and not current:
+        return None, False
+    try:
+        stable = json.dumps(current, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None, False
+    if len(stable.encode("utf-8")) > 512:
+        return None, False
+    return stable, True
+
+
+def _check_config_drift(homes, ids, private_ids, hosts):
+    command = ("stat", "config.yaml")
+    configs = [_load_config_for_drift(home) for home in homes]
+    unavailable = [index for index, config in enumerate(configs) if config is None]
+    drift = []
+    for key, path in CONFIG_DRIFT_PATHS.items():
+        seen = {}
+        for index, config in enumerate(configs):
+            if config is None:
+                continue
+            value, present = _nested_value(config, path)
+            if present:
+                seen.setdefault(value, []).append(index)
+        if len(seen) > 1:
+            different = sorted({ids[index] for group in seen.values() for index in group})
+            drift.append((key, different))
+    if drift:
+        evidence = "Allowlisted config keys differ: " + "; ".join(
+            "{} across {}".format(key, ", ".join(profile_ids))
+            for key, profile_ids in drift
+        ) + ". Values are not reported."
+        status, severity = "warn", "low"
+    elif unavailable:
+        evidence = "Config comparison is unknown for {} targeted profile(s); values are not reported.".format(len(unavailable))
+        status, severity = "unknown", "info"
+    elif len(homes) < 2:
+        evidence = "Config drift requires at least two targeted profiles; values are not reported."
+        status, severity = "unsupported", "info"
+    else:
+        evidence = "No differences found in the allowlisted config keys across {} profiles.".format(len(homes))
+        status, severity = "pass", "info"
+    return _finding("profiles.config_drift", None, status, severity, "Profile config drift",
+                    evidence, command, private_ids, hosts)
+
+
+def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not path.is_file() or info.st_size > limit:
+            return None
+        with path.open("rb") as handle:
+            raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        return json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _cron_jobs(home: Path):
+    payload = _read_json_bounded(home / "cron" / "jobs.json")
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if isinstance(jobs, dict):
+        return [job for job in jobs.values() if isinstance(job, dict)]
+    if isinstance(jobs, list):
+        return [job for job in jobs if isinstance(job, dict)]
+    return None
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    try:
+        return os.path.commonpath((str(path), str(parent))) == str(parent)
+    except (ValueError, OSError):
+        return False
+
+
+def _resolved_path(raw: object, base: Path) -> Optional[Path]:
+    if not isinstance(raw, str) or not raw or len(raw) > 4096 or "\n" in raw or "\r" in raw:
+        return None
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = base / path
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _is_external_mount_path(path: Path) -> bool:
+    rendered = os.path.normcase(os.path.abspath(str(path)))
+    if sys.platform == "darwin" and (rendered == "/Volumes" or rendered.startswith("/Volumes/")):
+        return True
+    if sys.platform.startswith("win"):
+        import ntpath
+        drive = ntpath.splitdrive(rendered)[0].casefold()
+        home_drive = ntpath.splitdrive(os.path.abspath(str(Path.home())))[0].casefold()
+        return bool(drive and home_drive and drive != home_drive)
+    excluded_mounts = {"/", "/proc", "/sys", "/dev", "/run"}
+    current = path
+    while True:
+        rendered_parent = os.path.normcase(os.path.abspath(str(current)))
+        if rendered_parent not in excluded_mounts:
+            try:
+                if os.path.ismount(str(current)):
+                    return True
+            except OSError:
+                pass
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
+def _is_tcc_protected_path(path: Path) -> bool:
+    if sys.platform != "darwin":
+        return False
+    user_home = Path.home().resolve(strict=False)
+    return any(_is_under(path, user_home / name) for name in ("Desktop", "Documents", "Downloads"))
+
+
+def _profile_skill_symlinks(home: Path, profile_id: str):
+    root = home / "skills"
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+    result = []
+    if root.is_symlink():
+        result.append((root, profile_id))
+        return result, False
+    if not root.is_dir():
+        return result, False
+    try:
+        for index, entry in enumerate(root.iterdir()):
+            if index >= 1000:
+                return result, False
+            try:
+                if entry.is_symlink():
+                    result.append((entry, profile_id))
+            except OSError:
+                return result, False
+    except OSError:
+        return result, False
+    return result, True
+
+
+def _check_skill_link_farm(homes, ids, private_ids, hosts):
+    command = ("stat", "skills")
+    target_profiles = {}
+    dangling_profiles = set()
+    external_profiles = set()
+    external_targets = set()
+    unknown_profiles = set()
+    dangling_count = 0
+    link_count = 0
+    for home, profile_id in zip(homes[:256], ids[:256]):
+        links, complete = _profile_skill_symlinks(home, profile_id)
+        if not complete:
+            unknown_profiles.add(profile_id)
+        for link, link_profile in links:
+            link_count += 1
+            try:
+                target = link.resolve(strict=False)
+                if not link.exists():
+                    dangling_profiles.add(link_profile)
+                    dangling_count += 1
+                else:
+                    target_key = os.path.normcase(str(target))
+                    target_profiles.setdefault(target_key, set()).add(link_profile)
+                    if _is_external_mount_path(target):
+                        external_profiles.add(link_profile)
+                        external_targets.add(target_key)
+            except (OSError, RuntimeError):
+                unknown_profiles.add(link_profile)
+    shared = {target: profiles for target, profiles in target_profiles.items() if len(profiles) > 1}
+    shared_ids = sorted({profile for profiles in shared.values() for profile in profiles})
+    affected_ids = sorted(dangling_profiles | external_profiles | set(shared_ids))
+    evidence = (
+        "Inspected {} skill symlinks across {} targeted profiles; shared target count: {}; "
+        "dangling targets: {}; external-volume targets: {}; affected profile ids: {}."
+    ).format(
+        link_count, min(len(homes), 256), len(shared), dangling_count,
+        len(external_targets), ", ".join(affected_ids[:20]) or "none",
+    )
+    if len(homes) > 256:
+        evidence += " Profile scan capped at 256."
+    if dangling_count or external_targets:
+        status, severity = "warn", "low"
+    elif unknown_profiles or len(homes) > 256:
+        status, severity = "unknown", "info"
+    elif shared:
+        status, severity = "pass", "info"
+    else:
+        status, severity = "pass", "info"
+    return _finding("skills.link_farm", None, status, severity, "Skill link farm", evidence,
+                    command, private_ids, hosts)
+
+
+def _gateway_runner_present() -> bool:
+    home = Path.home()
+    if sys.platform == "darwin":
+        root = home / "Library" / "LaunchAgents"
+        try:
+            entries = list(root.iterdir())[:256]
+        except OSError:
+            return False
+        try:
+            import plistlib
+        except ImportError:
+            return False
+        for entry in entries:
+            if entry.suffix != ".plist":
+                continue
+            try:
+                info = entry.lstat()
+                if entry.is_symlink() or not entry.is_file() or info.st_size > 256 * 1024:
+                    continue
+                with entry.open("rb") as handle:
+                    data = plistlib.loads(handle.read(256 * 1024 + 1))
+                if not isinstance(data, dict):
+                    continue
+                command = [data.get("Label", ""), data.get("Program", "")]
+                args = data.get("ProgramArguments", [])
+                if isinstance(args, list):
+                    command.extend(item for item in args if isinstance(item, str))
+                text = " ".join(str(item) for item in command).casefold()
+                if "hermes" in text and "gateway" in text:
+                    return True
+            except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
+                continue
+        return False
+    if sys.platform.startswith("linux"):
+        roots = (home / ".config" / "systemd" / "user", home / ".local" / "share" / "systemd" / "user")
+        for root in roots:
+            try:
+                entries = list(root.glob("*.service"))[:256]
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    info = entry.lstat()
+                    if entry.is_symlink() or not entry.is_file() or info.st_size > 64 * 1024:
+                        continue
+                    with entry.open("rb") as handle:
+                        text = handle.read(64 * 1024 + 1).decode("utf-8", errors="ignore").casefold()
+                    if "hermes" in text and "gateway" in text:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def _check_gateway_external_paths(homes, ids, private_ids, hosts):
+    command = ("stat", "cron/jobs.json", "skills")
+    tcc_platform = sys.platform == "darwin"
+    gateway_present = _gateway_runner_present()
+    external_profiles, tcc_profiles = set(), set()
+    external_path_count, tcc_path_count = 0, 0
+    scanned_paths = 0
+    for home, profile_id in zip(homes[:256], ids[:256]):
+        jobs = _cron_jobs(home)
+        if jobs is not None:
+            for job in jobs[:1000]:
+                for key in ("workdir", "script_path", "monitor_script", "monitor_script_path", "script"):
+                    raw = job.get(key)
+                    if key in ("script", "monitor_script") and isinstance(raw, str):
+                        if not (raw.startswith(("/", "~")) or ":\\" in raw or "/" in raw):
+                            continue
+                    path = _resolved_path(raw, home)
+                    if path is None:
+                        continue
+                    scanned_paths += 1
+                    if _is_external_mount_path(path):
+                        external_profiles.add(profile_id)
+                        external_path_count += 1
+                    if tcc_platform and _is_tcc_protected_path(path):
+                        tcc_profiles.add(profile_id)
+                        tcc_path_count += 1
+        links, _ = _profile_skill_symlinks(home, profile_id)
+        for link, link_profile in links:
+            try:
+                target = link.resolve(strict=False)
+            except (OSError, RuntimeError):
+                continue
+            scanned_paths += 1
+            if _is_external_mount_path(target):
+                external_profiles.add(link_profile)
+            if tcc_platform and _is_tcc_protected_path(target):
+                tcc_profiles.add(link_profile)
+    affected = sorted(external_profiles | tcc_profiles)
+    if tcc_platform:
+        issue_count = len(external_profiles | tcc_profiles)
+        evidence = (
+            "Inspected {} configured paths; external-mount profile count: {}; "
+            "TCC-protected profile count: {}; affected profile ids: {}; gateway runner present: {}."
+        ).format(scanned_paths, len(external_profiles), len(tcc_profiles),
+                 ", ".join(affected[:20]) or "none", "yes" if gateway_present else "no")
+        finding = _finding("gateway.external_volume_paths", None,
+                           "warn" if issue_count else "pass",
+                           "medium" if issue_count and gateway_present else ("low" if issue_count else "info"),
+                           "Gateway external-volume paths", evidence, command, private_ids, hosts)
+        if issue_count:
+            finding["fix_plan"] = {
+                "summary": "Move cron scripts, workdirs, and linked skills to the internal disk, or grant Full Disk Access to the gateway Python executable.",
+                "commands": [], "requires_approval": True, "reversible": True,
+            }
+        return [finding]
+    evidence = "External-mount profile count: {}; affected profile ids: {}.".format(
+        len(external_profiles), ", ".join(sorted(external_profiles)[:20]) or "none")
+    external = _finding("gateway.external_volume_paths", None,
+                        "warn" if external_profiles else "pass",
+                        "low" if external_profiles else "info",
+                        "External-mount paths", evidence, command, private_ids, hosts)
+    unsupported = _finding(
+        "gateway.external_volume_paths", None, "unsupported", "info",
+        "TCC path assessment",
+        "TCC-protected location checks are unsupported on this platform; gateway runner presence: {}.".format(
+            "yes" if gateway_present else "no"),
+        command, private_ids, hosts,
+    )
+    return [external, unsupported]
+
+
+def _job_interval_seconds(schedule):
+    if not isinstance(schedule, dict):
+        return None
+    if schedule.get("kind") == "interval":
+        minutes = schedule.get("minutes")
+        if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and 0 < minutes <= 5256000:
+            return float(minutes) * 60
+    if schedule.get("kind") == "cron":
+        fields = str(schedule.get("expr") or "").split()
+        if len(fields) >= 5:
+            minute = fields[0]
+            if minute == "*":
+                return 60.0
+            match = re.fullmatch(r"\*/([1-9][0-9]*)", minute)
+            if match:
+                return float(int(match.group(1)) * 60)
+            if fields[1] == "*":
+                hour_step = re.fullmatch(r"\*/([1-9][0-9]*)", fields[1])
+                if hour_step:
+                    return float(int(hour_step.group(1)) * 3600)
+    return None
+
+
+def _parse_job_time(value):
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    try:
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _job_reference_exists(raw, home: Path) -> Optional[bool]:
+    if not isinstance(raw, str) or not raw or len(raw) > 4096 or "\n" in raw or "\r" in raw:
+        return None
+    path = _resolved_path(raw, home)
+    if path is None:
+        return None
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
+def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "cron/jobs.json")
+    jobs = _cron_jobs(home)
+    if jobs is None:
+        path = home / "cron" / "jobs.json"
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return _finding("cron.job_health", profile_id, "pass", "info", "Cron job health",
+                            "Cron store absent; jobs by state: none.", command, private_ids, hosts)
+        except OSError:
+            pass
+        return _finding("cron.job_health", profile_id, "unknown", "info", "Cron job health",
+                        "Cron store could not be parsed within the read bound.", command, private_ids, hosts)
+    state_counts = {name: 0 for name in ("scheduled", "paused", "running", "error", "completed", "other")}
+    enabled_errors = 0
+    delivery_errors = 0
+    stale = 0
+    missing_references = 0
+    paused = 0
+    now = datetime.now(timezone.utc)
+    for job in jobs[:1000]:
+        state = job.get("state")
+        safe_state = state if state in ("scheduled", "paused", "running", "error", "completed") else "other"
+        state_counts[safe_state] += 1
+        if state == "paused":
+            paused += 1
+        enabled = job.get("enabled") is True
+        if enabled and str(job.get("last_status") or "").casefold() == "error":
+            enabled_errors += 1
+        if job.get("last_delivery_error"):
+            delivery_errors += 1
+        interval = _job_interval_seconds(job.get("schedule"))
+        next_run = _parse_job_time(job.get("next_run_at"))
+        if enabled and interval and next_run and (now - next_run).total_seconds() > 2 * interval:
+            stale += 1
+        for key in ("workdir", "script", "script_path", "monitor_script", "monitor_script_path"):
+            raw = job.get(key)
+            if key in ("script", "monitor_script") and isinstance(raw, str):
+                if not (raw.startswith(("/", "~")) or ":\\" in raw or "/" in raw):
+                    continue
+            exists = _job_reference_exists(raw, home)
+            if exists is False:
+                missing_references += 1
+    if len(jobs) > 1000:
+        status, severity = "unknown", "info"
+        extra = " Job scan capped at 1000."
+    else:
+        issues = enabled_errors + delivery_errors + stale + missing_references
+        status, severity = ("warn", "low") if issues else ("pass", "info")
+        extra = ""
+    evidence = (
+        "Jobs by state: scheduled={}, paused={}, running={}, error={}, completed={}, other={}; "
+        "enabled job errors: {}; delivery errors: {}; stale scheduled jobs: {}; "
+        "missing file references: {}; paused jobs: {}.{}"
+    ).format(state_counts["scheduled"], state_counts["paused"], state_counts["running"],
+             state_counts["error"], state_counts["completed"], state_counts["other"],
+             enabled_errors, delivery_errors, stale, missing_references, paused, extra)
+    return _finding("cron.job_health", profile_id, status, severity, "Cron job health", evidence,
+                    command, private_ids, hosts)
+
+
+def _mcp_servers(config):
+    servers = config.get("mcp_servers")
+    if isinstance(servers, dict):
+        return [value for value in servers.values() if isinstance(value, dict)]
+    if isinstance(servers, list):
+        return [value for value in servers if isinstance(value, dict)]
+    if servers is None:
+        return []
+    return None
+
+
+def _check_mcp_servers(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "config.yaml")
+    config_path = home / "config.yaml"
+    try:
+        home.lstat()
+    except OSError:
+        servers_data = None
+    else:
+        if home.is_symlink() or not home.is_dir():
+            servers_data = None
+        else:
+            try:
+                config_path.lstat()
+            except FileNotFoundError:
+                servers_data = {}
+            except OSError:
+                servers_data = None
+            else:
+                text = _read_config_text(home)
+                try:
+                    servers_data = _parse_mcp_servers(text) if text is not None else None
+                except (ValueError, TypeError, RecursionError):
+                    servers_data = None
+    if servers_data is None:
+        return _finding("mcp.servers", profile_id, "unknown", "info", "MCP servers",
+                        "MCP configuration could not be parsed within the read bound.", command,
+                        private_ids, hosts)
+    servers = list(servers_data.values())
+    stdio_count, http_count, unknown_count = 0, 0, 0
+    unresolved = []
+    for server in servers[:1000]:
+        url = server.get("url")
+        transport = str(server.get("transport") or server.get("type") or "").casefold()
+        if isinstance(url, str) and url or transport in ("http", "streamable-http", "sse"):
+            http_count += 1
+            continue
+        binary = server.get("command")
+        if not isinstance(binary, str) or not binary or len(binary) > 1024:
+            unknown_count += 1
+            continue
+        stdio_count += 1
+        candidate = Path(binary).expanduser()
+        if candidate.is_absolute() or "/" in binary or "\\" in binary:
+            resolved = candidate.is_file()
+        else:
+            resolved = shutil.which(binary) is not None
+        if not resolved:
+            base = Path(binary).name
+            safe_base = base if re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", base) and not base.lower().startswith(("sk-", "token")) else "[redacted]"
+            if safe_base not in unresolved:
+                unresolved.append(safe_base)
+    if len(servers) > 1000:
+        unknown_count += len(servers) - 1000
+    evidence = "MCP counts: stdio servers: {}; HTTP servers: {}; entries unknown: {}; unresolved commands: {}; unresolved command basenames: {}. HTTP endpoints were not contacted; args, env and headers are not reported.".format(
+        stdio_count, http_count, unknown_count, len(unresolved), ", ".join(unresolved[:20]) or "none")
+    status, severity = ("warn", "low") if unresolved else (("unknown", "info") if unknown_count else ("pass", "info"))
+    return _finding("mcp.servers", profile_id, status, severity, "MCP server commands",
+                    evidence, command, private_ids, hosts)
+
+
+def _expiry_value(value):
+    parsed = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            epoch = float(value) / (1000.0 if abs(float(value)) > 100000000000 else 1.0)
+            parsed = datetime.fromtimestamp(epoch, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str) and len(value) <= 128:
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+                epoch = float(text) / (1000.0 if float(text) > 100000000000 else 1.0)
+                parsed = datetime.fromtimestamp(epoch, timezone.utc)
+            else:
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                parsed = datetime.fromisoformat(text)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                parsed = parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parsed
+
+
+def _provider_expiry_state(value, now):
+    expiry_keys = {"expires_at", "expires_at_ms", "access_token_expires_at", "expiry"}
+    found = []
+    nodes = [(value, 0)]
+    seen = 0
+    while nodes and seen < 2000:
+        current, depth = nodes.pop()
+        seen += 1
+        if depth > 6:
+            continue
+        if isinstance(current, dict):
+            for key, item in current.items():
+                if isinstance(key, str) and key.casefold() in expiry_keys:
+                    found.append(_expiry_value(item))
+                elif isinstance(item, (dict, list)):
+                    nodes.append((item, depth + 1))
+        elif isinstance(current, list):
+            nodes.extend((item, depth + 1) for item in current[:256] if isinstance(item, (dict, list)))
+    if nodes:
+        return "unknown"
+    if not found:
+        return "no expiry timestamp"
+    parsed = [item for item in found if item is not None]
+    if not parsed:
+        return "unknown"
+    earliest = min(parsed)
+    if earliest <= now:
+        return "past"
+    if earliest <= now + timedelta(days=7):
+        return "within 7 days"
+    return "future"
+
+
+def _check_auth_expiry(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "auth.json")
+    path = home / "auth.json"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return _finding("auth.expiry", profile_id, "pass", "info", "Auth expiry metadata",
+                        "auth.json absent; providers: 0.", command, private_ids, hosts)
+    except OSError:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json metadata could not be read.", command, private_ids, hosts)
+    payload = _read_json_bounded(path)
+    if not isinstance(payload, dict):
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json format is unknown or exceeds the read bound.", command, private_ids, hosts)
+    containers = []
+    for container_name in ("providers", "credential_pool"):
+        container = payload.get(container_name)
+        if isinstance(container, dict):
+            containers.append(container)
+    if not containers and isinstance(payload.get("systems"), dict):
+        systems = payload["systems"]
+        if "nous_portal" in systems:
+            containers = [{"nous": systems["nous_portal"]}]
+    if not containers:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "auth.json provider-store format is unknown.", command, private_ids, hosts)
+    provider_values = {}
+    for container in containers:
+        for name, value in list(container.items())[:256]:
+            if not isinstance(name, str):
+                continue
+            safe_name = name if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) and not name.lower().startswith(("sk-", "token")) else "[redacted provider]"
+            provider_values.setdefault(safe_name, value)
+    if len(provider_values) > 256:
+        return _finding("auth.expiry", profile_id, "unknown", "info", "Auth expiry metadata",
+                        "Provider scan exceeded the 256-provider bound.", command, private_ids, hosts)
+    now = datetime.now(timezone.utc)
+    states = [(name, _provider_expiry_state(value, now)) for name, value in sorted(provider_values.items())]
+    if any(state in ("past", "within 7 days") for _, state in states):
+        status, severity = "warn", "low"
+    elif any(state == "unknown" for _, state in states):
+        status, severity = "unknown", "info"
+    else:
+        status, severity = "pass", "info"
+    evidence = "auth.json present; provider expiry metadata: {}.".format(
+        "; ".join("{}: {}".format(name, state) for name, state in states[:40]) or "no providers")
+    if len(states) > 40:
+        evidence += " Additional providers omitted."
+    return _finding("auth.expiry", profile_id, status, severity, "Auth expiry metadata",
+                    evidence, command, private_ids, hosts)
+
+
+STATE_WAL_WARN_BYTES = 256 * 1024 * 1024
+
+
+def _check_state_db_wal(home: Path, profile_id: str, private_ids, hosts):
+    command = ("stat", "state.db", "state.db-wal")
+    sizes = {}
+    for name in ("state.db", "state.db-wal"):
+        path = home / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            sizes[name] = None
+            continue
+        except OSError:
+            return _finding("state.db.wal", profile_id, "unknown", "info", "State database WAL",
+                            "State database metadata could not be read.", command, private_ids, hosts)
+        if path.is_symlink() or not path.is_file():
+            return _finding("state.db.wal", profile_id, "unknown", "info", "State database WAL",
+                            "State database path is not a regular file.", command, private_ids, hosts)
+        sizes[name] = info.st_size
+    db_size = sizes["state.db"]
+    wal_size = sizes["state.db-wal"] or 0
+    status, severity = ("warn", "low") if wal_size > STATE_WAL_WARN_BYTES else ("pass", "info")
+    evidence = "Database size: {}; WAL size: {} bytes; warning threshold: greater than {} bytes (metadata only).".format(
+        "absent" if db_size is None else "{} bytes".format(db_size), wal_size, STATE_WAL_WARN_BYTES)
+    return _finding("state.db.wal", profile_id, status, severity, "State database WAL size",
+                    evidence, command, private_ids, hosts)
+
+
 def _check_state_db(home: Path, profile_id: str, private_ids: Sequence[Tuple[str, str]],
                     hosts: Sequence[str]) -> Dict[str, object]:
     command = ("stat", "state.db", "state.db-wal")
@@ -642,6 +1962,31 @@ def _check_state_db(home: Path, profile_id: str, private_ids: Sequence[Tuple[str
     )
     return _finding("state.db.presence", profile_id, status, severity, "State database presence",
                     evidence, command, private_ids, hosts)
+
+
+def _check_log_signatures(homes, profile_ids, private_ids, hosts, hermes_version):
+    command = ("emh_check.py", "--checks", "logs.signatures")
+    try:
+        results = scan_logs(
+            list(zip(homes, profile_ids)),
+            private_ids=private_ids,
+            hosts=hosts,
+            hermes_version=hermes_version,
+        )
+    except Exception as exc:
+        results = [_finding(
+            "logs.scan", None, "unknown", "medium", "Hermes log scan",
+            "Log signatures could not be scanned safely ({}).".format(type(exc).__name__),
+            command, private_ids, hosts,
+        )]
+    findings = []
+    for result in results:
+        finding = dict(result)
+        finding["title"] = _safe_text(finding.get("title", ""), private_ids, hosts, 512)
+        finding["evidence"] = _safe_text(finding.get("evidence", ""), private_ids, hosts)
+        finding["provenance"] = {"source": "emh", "command": _command_display(command, private_ids, hosts)}
+        findings.append(finding)
+    return findings
 
 
 def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
@@ -743,6 +2088,18 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 private_ids, hosts, profile_ids, args.show_profile_names,
             ))
 
+    if "profiles.config_drift" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        findings.append(_check_config_drift(targeted_homes, targeted_ids, private_ids, hosts))
+    if "skills.link_farm" in selected or "gateway.external_volume_paths" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        if "skills.link_farm" in selected:
+            findings.append(_check_skill_link_farm(targeted_homes, targeted_ids, private_ids, hosts))
+        if "gateway.external_volume_paths" in selected:
+            findings.extend(_check_gateway_external_paths(targeted_homes, targeted_ids, private_ids, hosts))
+
     for name in names:
         profile_id = profile_ids[name]
         home = _profile_home(root, name)
@@ -752,6 +2109,14 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             findings.append(_check_cron_store(home, profile_id, private_ids, hosts))
         if "state.db.presence" in selected:
             findings.append(_check_state_db(home, profile_id, private_ids, hosts))
+        if "cron.job_health" in selected:
+            findings.append(_check_cron_job_health(home, profile_id, private_ids, hosts))
+        if "mcp.servers" in selected:
+            findings.append(_check_mcp_servers(home, profile_id, private_ids, hosts))
+        if "auth.expiry" in selected:
+            findings.append(_check_auth_expiry(home, profile_id, private_ids, hosts))
+        if "state.db.wal" in selected:
+            findings.append(_check_state_db_wal(home, profile_id, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:
@@ -787,6 +2152,13 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
                 findings.append(_finding(native_id, profile_id, status, severity,
                                          "Native " + native_path, evidence, command,
                                          private_ids, hosts, "native:" + native_path))
+
+    if "logs.signatures" in selected:
+        targeted_homes = [_profile_home(root, name) for name in names]
+        targeted_ids = [profile_ids[name] for name in names]
+        findings.extend(_check_log_signatures(
+            targeted_homes, targeted_ids, private_ids, hosts, version,
+        ))
 
     report = {
         "schema_version": 1,

@@ -2,6 +2,17 @@
 
 These are the public weekly release notes for EMH. The newest entries are public release notes for the current candidate. New work is collected under `Unreleased`; at the weekly cut, move completed entries into the next dated version heading. This history is preserved, and a release-note entry does not itself publish, install, or activate anything.
 
+## 0.4.0 — 2026-11-28
+
+### Added
+
+- Added seven `emh check` checks for profile configuration drift, skill links, gateway paths, cron health, MCP command resolution, auth-expiry metadata, and state database WAL size.
+- Added the offline log-signature scanner and the `emh_nightly.py` change-summary wrapper.
+
+### Changed
+
+- Consolidated eighteen class-level skills into six focused entrypoints for interpreting `emh check` and `hermes doctor` evidence.
+
 ## Unreleased
 
 ### Convention
