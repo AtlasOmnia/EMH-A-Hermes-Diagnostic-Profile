@@ -1982,7 +1982,8 @@ def _check_log_signatures(homes, profile_ids, private_ids, hosts, hermes_version
     findings = []
     for result in results:
         finding = dict(result)
-        finding["title"] = _safe_text(finding.get("title", ""), private_ids, hosts, 512)
+        # Check/signature titles are EMH-owned labels; only evidence is dynamic.
+        finding["title"] = str(finding.get("title", ""))
         finding["evidence"] = _safe_text(finding.get("evidence", ""), private_ids, hosts)
         finding["provenance"] = {"source": "emh", "command": _command_display(command, private_ids, hosts)}
         findings.append(finding)

@@ -625,6 +625,25 @@ def test_static_check_title_and_known_filename_survive_redaction():
     assert finding["evidence"] == "auth.json present"
 
 
+def test_log_signature_static_title_survives_final_profile_redaction(monkeypatch):
+    module = load_check()
+    monkeypatch.setattr(module, "scan_logs", lambda *args, **kwargs: [{
+        "id": "cron.job_health",
+        "profile": None,
+        "status": "pass",
+        "severity": "info",
+        "title": "Cron job health",
+        "evidence": "auth.json present",
+    }])
+
+    finding = module._check_log_signatures(
+        [Path("/synthetic/home")], ["profile-1"], [("health", "[REDACTED_PROFILE]")], [], None,
+    )[0]
+
+    assert finding["title"] == "Cron job health"
+    assert finding["evidence"] == "auth.json present"
+
+
 
 def test_runner_does_not_create_bytecode_when_environment_allows_it(tmp_path):
     factory = load_factory()
