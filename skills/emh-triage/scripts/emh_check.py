@@ -867,7 +867,7 @@ def _check_config_drift(homes, ids, private_ids, hosts):
         status, severity = "unknown", "info"
     elif len(homes) < 2:
         evidence = "Config drift requires at least two targeted profiles; values are not reported."
-        status, severity = "info", "info"
+        status, severity = "unsupported", "info"
     else:
         evidence = "No differences found in the allowlisted config keys across {} profiles.".format(len(homes))
         status, severity = "pass", "info"
@@ -1023,7 +1023,7 @@ def _check_skill_link_farm(homes, ids, private_ids, hosts):
     elif unknown_profiles or len(homes) > 256:
         status, severity = "unknown", "info"
     elif shared:
-        status, severity = "info", "info"
+        status, severity = "pass", "info"
     else:
         status, severity = "pass", "info"
     return _finding("skills.link_farm", None, status, severity, "Skill link farm", evidence,
@@ -1142,7 +1142,8 @@ def _check_gateway_external_paths(homes, ids, private_ids, hosts):
     evidence = "External-mount profile count: {}; affected profile ids: {}.".format(
         len(external_profiles), ", ".join(sorted(external_profiles)[:20]) or "none")
     external = _finding("gateway.external_volume_paths", None,
-                        "info" if external_profiles else "pass", "info",
+                        "warn" if external_profiles else "pass",
+                        "low" if external_profiles else "info",
                         "External-mount paths", evidence, command, private_ids, hosts)
     unsupported = _finding(
         "gateway.external_volume_paths", None, "unsupported", "info",
@@ -1253,7 +1254,7 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         extra = " Job scan capped at 1000."
     else:
         issues = enabled_errors + delivery_errors + stale + missing_references
-        status, severity = ("warn", "low") if issues else (("info", "info") if paused else ("pass", "info"))
+        status, severity = ("warn", "low") if issues else ("pass", "info")
         extra = ""
     evidence = (
         "Jobs by state: scheduled={}, paused={}, running={}, error={}, completed={}, other={}; "

@@ -852,3 +852,75 @@ def test_state_db_wal_warns_above_threshold_using_metadata_only(tmp_path):
     assert "Database size:" in finding["evidence"]
     assert before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
 
+
+def test_config_drift_single_profile_is_unsupported_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "config.yaml").write_text("model:\n  provider: openai\n", encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "profiles.config_drift", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "profiles.config_drift")
+    assert finding["status"] == "unsupported"
+    assert report["summary"]["counts"]["unsupported"] == 1
+
+
+def test_shared_skill_target_without_other_issues_is_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    shared = tmp_path / "shared-skill"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("synthetic", encoding="utf-8")
+    try:
+        (home / "skills" / "shared-a").symlink_to(shared, target_is_directory=True)
+        (home / "profiles" / "northstar" / "skills" / "shared-b").symlink_to(shared, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "skills.link_farm", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "skills.link_farm")
+    assert finding["status"] == "pass"
+    assert "shared target count: 1" in finding["evidence"]
+
+
+def test_paused_cron_jobs_without_issues_are_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "paused-id": {"id": "paused-id", "state": "paused", "enabled": False,
+                      "schedule": {"kind": "interval", "minutes": 10}}
+    }}), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "pass"
+    assert "paused jobs: 1" in finding["evidence"]
+
+
+def test_gateway_external_mount_finding_uses_allowed_status_on_non_macos(tmp_path, monkeypatch):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "mount-id": {"workdir": "/synthetic-mount/work"}
+    }}), encoding="utf-8")
+    module = load_check()
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "_gateway_runner_present", lambda: False)
+    monkeypatch.setattr(module, "_is_external_mount_path", lambda path: True)
+
+    findings = module._check_gateway_external_paths([home], ["profile-1"], [], [])
+    summary = module._summary(findings)
+
+    assert [item["status"] for item in findings] == ["warn", "unsupported"]
+    assert summary["counts"]["warn"] == 1
+    assert summary["counts"]["unsupported"] == 1
+
