@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 sys.dont_write_bytecode = True
 
 from emh_redact import local_host_identifiers, redact
+from emh_logscan import scan_logs
 
 EMH_VERSION = "0.3.1"
 MAX_CAPTURE_BYTES = 64 * 1024
@@ -38,6 +39,7 @@ CHECK_IDS = (
     "skills.links",
     "cron.store_readable",
     "state.db.presence",
+    "logs.signatures",
 )
 BASE_CAPABILITIES = ("profile list",)
 NATIVE_CAPABILITIES = ("doctor", "cron doctor")
