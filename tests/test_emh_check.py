@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -639,3 +640,286 @@ def test_invalid_check_identifier_is_a_runner_error_with_exit_two(tmp_path):
     assert report["findings"][0]["id"] == "runner.error"
     assert report["findings"][0]["severity"] == "high"
     assert "not-a-check" not in result.stdout
+
+
+def test_config_drift_compares_only_allowlisted_values_and_hides_values(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    (home / "config.yaml").write_text(
+        "model:\n  provider: openai\n  default: model-alpha\n"
+        "toolsets:\n  enabled: [filesystem, terminal]\n"
+        "terminal:\n  backend: local\n"
+        "memory:\n  provider: sqlite\n"
+        "approvals:\n  mode: confirm\n"
+        "delegation:\n  model: model-small\n" + "api" + "_key: " + "sk-" + "SYNTHETICSECRET1234567890\n",
+        encoding="utf-8",
+    )
+    profile = home / "profiles" / "northstar" / "config.yaml"
+    profile.write_text(
+        "model:\n  provider: openai\n  default: model-beta\n"
+        "toolsets:\n  enabled: [filesystem]\n"
+        "terminal:\n  backend: local\n"
+        "memory:\n  provider: sqlite\n"
+        "approvals:\n  mode: confirm\n"
+        "delegation:\n  model: model-small\n",
+        encoding="utf-8",
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "profiles.config_drift", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "profiles.config_drift")
+    assert finding["status"] == "warn"
+    assert "selected model" in finding["evidence"]
+    assert "enabled toolsets" in finding["evidence"]
+    assert "profile-1" in finding["evidence"] and "profile-2" in finding["evidence"]
+    assert "model-alpha" not in result.stdout and "model-beta" not in result.stdout
+    assert "SYNTHETICSECRET" not in result.stdout
+
+
+def test_skill_link_farm_counts_shared_external_targets_and_dangling_links(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    shared = tmp_path / "shared-skill"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("synthetic", encoding="utf-8")
+    links = [home / "skills" / "shared-a", home / "profiles" / "northstar" / "skills" / "shared-b"]
+    try:
+        for link in links:
+            link.symlink_to(shared, target_is_directory=True)
+        (home / "skills" / "missing-link").symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "skills.link_farm", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "skills.link_farm")
+    assert finding["status"] == "warn"
+    assert "shared target count: 1" in finding["evidence"]
+    assert "dangling targets: 1" in finding["evidence"]
+    assert "profile-1" in finding["evidence"] and "profile-2" in finding["evidence"]
+    assert str(shared) not in result.stdout and "northstar" not in result.stdout
+
+
+def test_gateway_external_volume_paths_are_warned_with_approval_plan_on_macos(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "job-001": {"id": "job-001", "name": "secret-title", "prompt": "secret-prompt",
+                    "enabled": True, "workdir": "/Volumes/synthetic-volume/work",
+                    "script": "/Volumes/synthetic-volume/run.py"}
+    }}), encoding="utf-8")
+    try:
+        (home / "skills" / "external-skill").symlink_to(
+            "/Volumes/synthetic-volume/skill", target_is_directory=True
+        )
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "gateway.external_volume_paths", "--json")
+
+    assert result.returncode == 0, result.stderr
+    findings = [item for item in json.loads(result.stdout)["findings"]
+                if item["id"] == "gateway.external_volume_paths"]
+    if sys.platform == "darwin":
+        finding = findings[0]
+        assert finding["status"] == "warn"
+        assert finding["severity"] == "low"
+        assert finding["fix_plan"]["requires_approval"] is True
+        assert "external-mount profile count: 1" in finding["evidence"]
+    else:
+        assert any(item["status"] == "unsupported" and "TCC-protected location" in item["evidence"]
+                   for item in findings)
+    assert "secret-title" not in result.stdout and "secret-prompt" not in result.stdout
+    assert "/Volumes/synthetic-volume" not in result.stdout
+
+
+def test_cron_job_health_reports_issues_without_job_names_or_prompts(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    marker = "PRIVATE JOB TITLE SEED"
+    prompt = "PRIVATE PROMPT SEED"
+    payload = {"jobs": {
+        "job-safe-id-1": {"id": "job-safe-id-1", "name": marker, "prompt": prompt,
+                          "enabled": True, "state": "scheduled", "last_status": "error",
+                          "last_delivery_error": "private delivery detail",
+                          "next_run_at": "2000-01-01T00:00:00+00:00",
+                          "schedule": {"kind": "interval", "minutes": 30},
+                          "workdir": "/missing/workdir", "script": "/missing/script.py"},
+        "job-safe-id-2": {"id": "job-safe-id-2", "name": "paused title", "prompt": "paused prompt",
+                          "enabled": False, "state": "paused", "last_status": None,
+                          "schedule": {"kind": "interval", "minutes": 10}},
+    }}
+    (home / "cron" / "jobs.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "warn"
+    assert "enabled job errors: 1" in finding["evidence"]
+    assert "delivery errors: 1" in finding["evidence"]
+    assert "stale scheduled jobs: 1" in finding["evidence"]
+    assert "missing file references: 2" in finding["evidence"]
+    assert "paused jobs: 1" in finding["evidence"]
+    assert marker not in result.stdout and prompt not in result.stdout
+    assert "private delivery detail" not in result.stdout
+
+
+def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n"
+        "  missing-local:\n"
+        "    command: emh-nonexistent-command\n"
+        "    args: [--token, SECRET-ARG]   \n"
+        "    env: {API_KEY: SECRET-ENV}\n"
+        "  remote-http:\n"
+        "    url: " + "https" + "://example.invalid/mcp\n"
+        "    headers: {Authorization: SECRET-HEADER}\n",
+        encoding="utf-8",
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "mcp.servers", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "mcp.servers")
+    assert finding["status"] == "warn"
+    assert "stdio servers: 1" in finding["evidence"]
+    assert "unresolved commands: 1" in finding["evidence"]
+    assert "HTTP servers: 1" in finding["evidence"]
+    assert "emh-nonexistent-command" in finding["evidence"]
+    for secret in ("SECRET-ARG", "SECRET-ENV", "SECRET-HEADER", "Authorization"):
+        assert secret not in result.stdout
+
+
+def test_auth_expiry_reports_metadata_only_by_provider(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    soon = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    payload = {
+        "version": 1,
+        "providers": {
+            "synthetic-expired": {("access" + "_token"): "SECRET-ACCESS-TOKEN", "email": "person@example.invalid",
+                                  "expires_at": "2000-01-01T00:00:00+00:00"},
+            "synthetic-soon": {("refresh" + "_token"): "SECRET-REFRESH-TOKEN", "account_id": "PRIVATE-ID",
+                                "expires_at": soon},
+            "synthetic-no-expiry": {("access" + "_token"): "SECRET-NO-EXPIRY"},
+        },
+    }
+    (home / "auth.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "auth.expiry", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "auth.expiry")
+    assert finding["status"] == "warn"
+    assert "synthetic-expired: past" in finding["evidence"]
+    assert "synthetic-soon: within 7 days" in finding["evidence"]
+    assert "synthetic-no-expiry: no expiry timestamp" in finding["evidence"]
+    for secret in ("SECRET-ACCESS-TOKEN", "SECRET-REFRESH-TOKEN", "SECRET-NO-EXPIRY", "person@example.invalid", "PRIVATE-ID"):
+        assert secret not in result.stdout
+
+
+def test_state_db_wal_warns_above_threshold_using_metadata_only(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=(), with_wal=False)
+    wal_path = home / "state.db-wal"
+    wal_path.touch()
+    wal_path.touch()
+    with wal_path.open("r+b") as handle:
+        handle.truncate(256 * 1024 * 1024 + 1)
+    before = wal_path.stat()
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "state.db.wal", "--json")
+
+    after = wal_path.stat()
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "state.db.wal")
+    assert finding["status"] == "warn"
+    assert "WAL size: {} bytes".format(256 * 1024 * 1024 + 1) in finding["evidence"]
+    assert "Database size:" in finding["evidence"]
+    assert before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+
+
+def test_config_drift_single_profile_is_unsupported_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "config.yaml").write_text("model:\n  provider: openai\n", encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "profiles.config_drift", "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    finding = next(item for item in report["findings"] if item["id"] == "profiles.config_drift")
+    assert finding["status"] == "unsupported"
+    assert report["summary"]["counts"]["unsupported"] == 1
+
+
+def test_shared_skill_target_without_other_issues_is_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    shared = tmp_path / "shared-skill"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("synthetic", encoding="utf-8")
+    try:
+        (home / "skills" / "shared-a").symlink_to(shared, target_is_directory=True)
+        (home / "profiles" / "northstar" / "skills" / "shared-b").symlink_to(shared, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles", "--checks", "skills.link_farm", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "skills.link_farm")
+    assert finding["status"] == "pass"
+    assert "shared target count: 1" in finding["evidence"]
+
+
+def test_paused_cron_jobs_without_issues_are_pass_not_a_runner_error(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "paused-id": {"id": "paused-id", "state": "paused", "enabled": False,
+                      "schedule": {"kind": "interval", "minutes": 10}}
+    }}), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "pass"
+    assert "paused jobs: 1" in finding["evidence"]
+
+
+def test_gateway_external_mount_finding_uses_allowed_status_on_non_macos(tmp_path, monkeypatch):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": {
+        "mount-id": {"workdir": "/synthetic-mount/work"}
+    }}), encoding="utf-8")
+    module = load_check()
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "_gateway_runner_present", lambda: False)
+    monkeypatch.setattr(module, "_is_external_mount_path", lambda path: True)
+
+    findings = module._check_gateway_external_paths([home], ["profile-1"], [], [])
+    summary = module._summary(findings)
+
+    assert [item["status"] for item in findings] == ["warn", "unsupported"]
+    assert summary["counts"]["warn"] == 1
+    assert summary["counts"]["unsupported"] == 1
