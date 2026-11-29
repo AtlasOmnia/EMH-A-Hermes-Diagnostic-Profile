@@ -16,7 +16,7 @@ ROOT = Path(__file__).parents[1]
 REVIEWED_MEDIA_RELATIVE_PATH = "docs/assets/emh-concept-art.png"
 REVIEWED_MEDIA_SHA256 = "c579fe9722afec739f88efc8c7bd4d40e5af57e78840c80906e111dd352a239c"
 INFOGRAAPHIC_MEDIA_RELATIVE_PATH = "docs/assets/emh-infographic.png"
-INFOGRAAPHIC_MEDIA_SHA256 = "92daef32225c422c929ea0877ddad7146b492120c9b33a3a1b2ef69916cc497e"
+INFOGRAAPHIC_MEDIA_SHA256 = "449c6e1906bc76762dc18f55f144ecdc9911c5317aee4bfb0dbfa1dd39dd5121"
 # Reviewed-media registry: exact path, pinned SHA-256, expected PNG geometry.
 REVIEWED_MEDIA = {
     REVIEWED_MEDIA_RELATIVE_PATH: {"sha256": REVIEWED_MEDIA_SHA256, "width": 1254, "height": 1254},
@@ -659,8 +659,8 @@ def test_scan_repository_bytes_rejects_malformed_or_wrong_metadata_reviewed_medi
 def test_readme_references_only_infographic_media_with_safe_caption():
     readme = read_text(ROOT / "README.md")
     alt_text = (
-        "EMH infographic: how EMH diagnoses, learns, and rescues — from "
-        "community help threads to human-reviewed knowledge."
+        "EMH infographic: how EMH checks, watches, learns, and rescues — "
+        "read-only first, no secrets, you approve repairs."
     )
 
     assert readme.count(REVIEWED_MEDIA_RELATIVE_PATH) == 0  # concept art no longer displayed

@@ -1,130 +1,105 @@
 # EMH — A Hermes Diagnostic Profile
 
+**A read-only-first diagnostic profile that checks, watches, learns, and helps rescue Hermes Agent.**
+
 > Part of the AtlasOmnia Hermes Agent toolset → [hermesagenttools.com/hermes-agent/](https://hermesagenttools.com/hermes-agent/)
 
-EMH is an unofficial, fan-inspired Hermes Agent profile distribution with a clinical diagnostic voice. It is not affiliated with Star Trek, Paramount, or any rights holder. EMH diagnoses software, never people, and provides no medical care.
+EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or any rights holder. It diagnoses software, not people, and provides no medical care. Its original source, skills, documentation, configuration, tests, and artwork are MIT-licensed; see [LICENSE](LICENSE). This license does not grant third-party marks.
 
-![EMH infographic: how EMH diagnoses, learns, and rescues — from community help threads to human-reviewed knowledge.](docs/assets/emh-infographic.png)
+![EMH infographic: how EMH checks, watches, learns, and rescues — read-only first, no secrets, you approve repairs.](docs/assets/emh-infographic.png)
 
-For a plain-language introduction, see [docs/user-guide.md](docs/user-guide.md).
-
-Its purpose is to diagnose, triage, safely repair, verify, and document Hermes Agent failures across profiles, memory, Kanban, plugins, gateways, providers, skills, sessions, tools, CLI/TUI/Desktop, updates, rescue media, and supported environments.
+For a plain-language introduction, see the [user guide](docs/user-guide.md).
 
 Distribution version: `0.4.1`.
 
+## What EMH does
+
+- **Checks** — Run `emh check --all-profiles` to check every profile and scan bounded logs for redacted problem patterns.
+- **Watches** — The optional no-agent nightly watch compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings without a model call.
+- **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
+- **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
+
+## What's new in 0.4
+
+- Run `emh check` across every profile with `--all-profiles`.
+- Scan bounded logs for redacted signature findings.
+- Use a free no-agent nightly watch that stays silent when healthy.
+- Explore six focused skills for routing diagnostics.
+- Tests run on macOS, Windows, and Linux.
+
 ## Start here
 
-1. Install EMH into a disposable Hermes home using the safe example below.
-2. Start `hermes --profile emh chat`, then type `setup` so `emh-triage` can explain optional integrations and ask for consent for each one.
-3. Describe the problem in plain language. EMH begins with safe, read-only investigation and labels what it knows.
+**Quick start**
 
-EMH starts with safe, read-only investigation. Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it.
-
-## Safety and scope
-
-Investigation is read-only first. EMH does not automatically update or restart Hermes, change providers/models/credentials/live configuration, delete memories or sessions, repair databases, prune, remove plugins, run destructive Git commands, upload debug data, send telemetry, publish issues, or install cron/MCP/plugins. Issue, push, PR, and merge remain separate approvals. Approved destructive or difficult-to-reverse work requires a backup first. Never provide raw secrets; redact keys, tokens, passwords, cookies, private URLs, phone numbers, and comparable identifiers.
-
-Evidence labels are: Observed; Reproduced; Confirmed in installed source; Officially documented; Known upstream fix; Hypothesis. Live runtime evidence and the installed source take priority over general advice. EMH compares the installed Hermes version with the current release before applying documentation written for a newer runtime.
-
-## Install locally, safely
-
-The commands below are instructions only; they do not perform a live install. Use a disposable Hermes home for testing:
-
-```bash
-REPO_DIR="$PWD"                                    # where you cloned/downloaded EMH
-TEST_HERMES_HOME="$(mktemp -d)"                    # a safe scratch space
-HERMES_HOME="$TEST_HERMES_HOME" hermes profile install "$REPO_DIR" --name emh -y
-HERMES_HOME="$TEST_HERMES_HOME" hermes profile info emh
-```
-
-Clone the distribution:
+1. Clone and install EMH into a disposable Hermes home, keeping `HERMES_HOME` pointed at it:
 
 ```bash
 git clone https://github.com/AtlasOmnia/EMH-A-Hermes-Diagnostic-Profile.git
-```
-
-Read `SOUL.md` and the installed skills before invoking the profile. No provider, model, credential, `.env`, or `config.yaml` is bundled.
-
-## First use: run `setup`
-
-After installing EMH, **run or type `setup` on your first use**. `emh-triage` explains the optional scheduled checks, asks for consent for each integration, and records your choices.
-
-Start an interactive EMH session and type `setup` at the prompt:
-
-```bash
+REPO_DIR="$PWD/EMH-A-Hermes-Diagnostic-Profile"
+TEST_HERMES_HOME="$(mktemp -d)"
+export HERMES_HOME="$TEST_HERMES_HOME"
+hermes profile install "$REPO_DIR" --name emh -y
 hermes --profile emh chat
-# Type: setup
 ```
 
-Or invoke the first-run flow directly:
+2. Start the EMH profile chat, type `setup`, then describe the problem in plain language. EMH starts with read-only checks and asks for your consent before any action.
 
-```bash
-hermes --profile emh chat -q "setup"
-```
-
-For a disposable test home, prefix either command with `HERMES_HOME="$TEST_HERMES_HOME"`.
-
-## Invoke
-
-The following are portable examples; they are instructions and do not run an install:
-
-```bash
-# Read-only vitals from a checked-out copy.
-python3 skills/emh-triage/scripts/collect_vitals.py --subsystem runtime --subsystem gateway
-
-# Compare installed source with the official release metadata without network access.
-python3 skills/emh-release-intelligence/scripts/source_status.py --offline
-
-# Ask the installed EMH profile to triage a one-shot complaint.
-HERMES_HOME="$TEST_HERMES_HOME" hermes --profile emh chat -s emh-triage -q "Please state the nature of your Hermes emergency."
-```
-
-Start a session with `setup` to use the triage setup reference: it explains optional scheduled checks, asks for your consent per integration, and registers chosen crons on your default profile.
-
-## emh check
-
-If Hermes is acting unexpectedly, start with a read-only report:
+3. Run the all-profile check from the repository root:
 
 ```bash
 python skills/emh-triage/scripts/emh_check.py --all-profiles
-python skills/emh-triage/scripts/emh_check.py --all-profiles --json
 ```
 
-The report checks cross-profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. Default mode is offline and read-only: EMH does not change profiles or contact services. Its Hermes version/help probes may update Hermes's own install lock; add `--no-hermes-exec` to skip all Hermes subprocesses.
-
-Treat `warn` and `fail` as items to review. `unknown` and `unsupported` mean EMH could not confirm the result; they do not mean healthy. Make changes only through a finding's `fix_plan`, after explicit approval. EMH does not repair issues automatically.
-
-The separate log scanner reads bounded log tails offline and reports redacted signature findings, not raw log lines:
+To try the profile with its canonical one-shot greeting, run:
 
 ```bash
-python skills/emh-triage/scripts/emh_logscan.py --all-profiles --json
+hermes --profile emh chat -q "Please state the nature of your Hermes emergency."
 ```
 
-`emh_nightly.py` compares current findings with its previous snapshot. It prints only new, worsened, or resolved `warn`/`fail` findings and stays silent when healthy or unchanged. It is the only EMH component that writes, and it writes only its snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`).
+## Reading the results
 
-To install the standalone no-agent job files from the repository root, preview the copy plan and then install into the explicit Hermes home:
+| Status | Meaning |
+| --- | --- |
+| `pass` | This check found no issue within its scope. |
+| `warn` | Review this finding. |
+| `fail` | This check found a problem. |
+| `unknown` | EMH could not confirm the result; unknown is not healthy. |
+
+`unsupported` means the installed Hermes surface does not provide that check; it is not a pass either. Only consider a fix listed in a finding's `fix_plan`, and approve it explicitly. EMH does not repair issues automatically.
+
+## Free nightly watch
+
+The standalone watch runs daily at 03:00 when you install and schedule it. From the repository root, with `HERMES_HOME` set to the Hermes home you intend to use, preview the copy plan and then install the files:
 
 ```bash
 python skills/emh-triage/scripts/install_nightly.py --hermes-home "$HERMES_HOME" --dry-run
 python skills/emh-triage/scripts/install_nightly.py --hermes-home "$HERMES_HOME"
 ```
 
-The installer copies `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, `emh_redact.py`, and `breakglass_collect.py` into `<HERMES_HOME>/scripts/`, plus `log_signatures.json` into `<HERMES_HOME>/signatures/`. It never creates a cron job; after installation it prints this command for you to review and run separately:
+The installer copies `emh_nightly.py`, `emh_check.py`, `emh_logscan.py`, `emh_redact.py`, and `breakglass_collect.py` into `<HERMES_HOME>/scripts/`, plus `log_signatures.json` into `<HERMES_HOME>/signatures/`. It never creates a cron job; review and run the command it prints:
 
 ```bash
 hermes cron create "0 3 * * *" --name emh-nightly --script emh_nightly.py --no-agent --deliver local
 ```
 
-This runs the script directly without a model call. Check `hermes cron create --help` for the installed options before scheduling. On macOS, keep the script and helper files on the internal disk, not an external volume; the gateway may not be able to read external volumes.
+This no-agent job makes no model call. It compares findings with the previous snapshot and writes only that snapshot under `--state-dir` (default: `<HERMES_HOME>/emh/state`). Only new, worse, or resolved `warn`/`fail` findings appear in local cron output; the watch stays silent when healthy or unchanged. `--deliver local` does not send a proactive notification. On macOS, keep the script and helper files on the internal disk, not an external volume; the gateway may not be able to read external volumes.
+
+## Safety and scope
+
+Investigation is read-only first. The default checker is offline; its Hermes version/help probes may update Hermes's own install lock. Add `--no-hermes-exec` to skip all Hermes subprocesses. The separate `--native` option may make network calls and a transient write, so it requires its own approval.
+
+Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it. EMH does not automatically update or restart Hermes, change providers, models, credentials, or live configuration, delete memories or sessions, repair databases, prune data, remove plugins, run destructive Git commands, upload debug data, send telemetry, publish issues, or install cron jobs, MCP servers, or plugins. Issue, push, PR, and merge remain separate approvals. Approved destructive or difficult-to-reverse work requires a backup first. Never provide raw secrets; redact keys, tokens, passwords, cookies, private URLs, phone numbers, and comparable identifiers.
+
+EMH labels evidence as Observed, Reproduced, Confirmed in installed source, Officially documented, Known upstream fix, or Hypothesis. Live runtime evidence and installed source take priority over general advice.
 
 ## Optional scheduled checks: cost and data access
 
-The `setup` flow may offer two optional jobs on the default profile. Each requires separate consent. Every run is a billed model call on the default profile's configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4-5 weekly runs, approximately 34-35 billed calls per month. The monetary cost depends on the configured provider/model and usage.
+Separate from the free no-agent `emh-nightly` watch above, `setup` may offer two optional agent-based jobs on the default profile. Each needs separate consent. Every run is a billed model call on the configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4-5 weekly runs, approximately 34-35 billed calls per month. The monetary cost depends on the configured provider, model, and usage. The free no-agent watch is not part of those billed calls.
 
-- **Nightly health check** — daily at 03:00 (`0 3 * * *`). It reads bounded `emh check --json` findings plus bounded excerpts/metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention script/log data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity/live check remains a separate opt-in action.
+- **Agent-based nightly health review** — daily at 03:00 (`0 3 * * *`). It reads bounded `emh check --json` findings plus bounded excerpts or metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity or live check remains a separate opt-in action.
 - **Repo update-check** — Mondays at 04:00 (`0 4 * * 1`). It reads the installed distribution version, the recorded source's latest commit, and the `CHANGELOG` delta, then reports availability without applying updates.
 
-Neither job is registered unless you consent to that specific job. The provider's actual per-call price is not estimated here.
+Neither agent-based job is registered unless you consent to that specific job. The provider's actual per-call price is not estimated here.
 
 ## Development update
 
