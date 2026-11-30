@@ -6,7 +6,7 @@
 
 EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or any rights holder. It diagnoses software, not people, and provides no medical care. Its original source, skills, documentation, configuration, tests, and artwork are MIT-licensed; see [LICENSE](LICENSE). This license does not grant third-party marks.
 
-![EMH infographic: how EMH checks, watches, learns, and rescues — read-only first, no secrets, you approve repairs.](docs/assets/emh-infographic.png)
+![EMH infographic: how EMH checks, answers, watches, learns, and rescues — read-only first, no secrets, you approve repairs.](docs/assets/emh-infographic.png)
 
 For a plain-language introduction, see the [user guide](docs/user-guide.md).
 

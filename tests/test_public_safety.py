@@ -16,11 +16,11 @@ ROOT = Path(__file__).parents[1]
 REVIEWED_MEDIA_RELATIVE_PATH = "docs/assets/emh-concept-art.png"
 REVIEWED_MEDIA_SHA256 = "c579fe9722afec739f88efc8c7bd4d40e5af57e78840c80906e111dd352a239c"
 INFOGRAAPHIC_MEDIA_RELATIVE_PATH = "docs/assets/emh-infographic.png"
-INFOGRAAPHIC_MEDIA_SHA256 = "449c6e1906bc76762dc18f55f144ecdc9911c5317aee4bfb0dbfa1dd39dd5121"
+INFOGRAAPHIC_MEDIA_SHA256 = "4d91940a2519bf4cbdda9f6b5d46f6db050c619497f399c1df96045abce2e971"
 # Reviewed-media registry: exact path, pinned SHA-256, expected PNG geometry.
 REVIEWED_MEDIA = {
     REVIEWED_MEDIA_RELATIVE_PATH: {"sha256": REVIEWED_MEDIA_SHA256, "width": 1254, "height": 1254},
-    INFOGRAAPHIC_MEDIA_RELATIVE_PATH: {"sha256": INFOGRAAPHIC_MEDIA_SHA256, "width": 1254, "height": 2508},
+    INFOGRAAPHIC_MEDIA_RELATIVE_PATH: {"sha256": INFOGRAAPHIC_MEDIA_SHA256, "width": 1254, "height": 2754},
 }
 SANITIZED_MEDIA_SOURCE = ROOT / REVIEWED_MEDIA_RELATIVE_PATH
 TRIAGE_SCRIPT = ROOT / "skills/emh-triage/scripts/collect_vitals.py"
@@ -633,7 +633,7 @@ def test_infographic_media_contract_is_pinned_and_geometry_exact():
     assert hashlib.sha256(data).hexdigest() == INFOGRAAPHIC_MEDIA_SHA256
     assert data[:8] == _AUDITED_MEDIA_SIGNATURE
     assert int.from_bytes(data[16:20], "big") == 1254
-    assert int.from_bytes(data[20:24], "big") == 2508
+    assert int.from_bytes(data[20:24], "big") == 2754
     assert data[24:29] == _AUDITED_MEDIA_IHDR
     assert scan_repository_bytes(INFOGRAAPHIC_MEDIA_RELATIVE_PATH, data) == []
 
@@ -677,7 +677,7 @@ def test_scan_repository_bytes_rejects_malformed_or_wrong_metadata_reviewed_medi
 def test_readme_references_only_infographic_media_with_safe_caption():
     readme = read_text(ROOT / "README.md")
     alt_text = (
-        "EMH infographic: how EMH checks, watches, learns, and rescues — "
+        "EMH infographic: how EMH checks, answers, watches, learns, and rescues — "
         "read-only first, no secrets, you approve repairs."
     )
 
