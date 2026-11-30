@@ -2049,7 +2049,8 @@ def _job_reference_exists(raw, home: Path) -> Optional[bool]:
         return False
 
 
-def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
+def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts,
+                           include_model_evidence: bool = False):
     command = ("stat", "cron/jobs.json")
     jobs = _cron_jobs(home)
     if jobs is None:
@@ -2067,6 +2068,9 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
     enabled_errors = 0
     delivery_errors = 0
     queued_stale = 0
+    model_calling_jobs = 0
+    model_calling_runs_per_day = 0.0
+    resolved_model_schedules = 0
     stale = 0
     missing_references = 0
     paused = 0
@@ -2078,6 +2082,12 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         if state == "paused":
             paused += 1
         enabled = job.get("enabled") is True
+        interval = _job_interval_seconds(job.get("schedule"))
+        if enabled and job.get("no_agent") is not True:
+            model_calling_jobs += 1
+            if interval:
+                model_calling_runs_per_day += 86400.0 / interval
+                resolved_model_schedules += 1
         last_status = str(job.get("last_status") or "").casefold()
         if enabled and last_status == "error":
             enabled_errors += 1
@@ -2087,7 +2097,6 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
                 queued_stale += 1
         if job.get("last_delivery_error"):
             delivery_errors += 1
-        interval = _job_interval_seconds(job.get("schedule"))
         next_run = _parse_job_time(job.get("next_run_at"))
         if enabled and interval and next_run and (now - next_run).total_seconds() > 2 * interval:
             stale += 1
@@ -2116,6 +2125,18 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
     ).format(state_counts["scheduled"], state_counts["paused"], state_counts["running"],
              state_counts["error"], state_counts["completed"], state_counts["other"],
              enabled_errors, delivery_errors, queued_stale, stale, missing_references, paused, extra)
+    if include_model_evidence:
+        if len(jobs) > 1000:
+            model_jobs_value = "unavailable (scan capped)"
+            runs_per_day_value = "unavailable (scan capped)"
+        else:
+            model_jobs_value = str(model_calling_jobs)
+            if model_calling_jobs and not resolved_model_schedules:
+                runs_per_day_value = "unresolved"
+            else:
+                runs_per_day_value = "{:.2f}".format(model_calling_runs_per_day)
+        evidence += " model_calling_jobs: {}; model_calling_runs_per_day: {}.".format(
+            model_jobs_value, runs_per_day_value)
     return _finding("cron.job_health", profile_id, status, severity, title, evidence,
                     command, private_ids, hosts)
 
@@ -2513,7 +2534,9 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
         if "state.db.presence" in selected:
             findings.append(_check_state_db(home, profile_id, private_ids, hosts))
         if "cron.job_health" in selected:
-            findings.append(_check_cron_job_health(home, profile_id, private_ids, hosts))
+            findings.append(_check_cron_job_health(
+                home, profile_id, private_ids, hosts,
+                include_model_evidence=args.json or args.verbose))
         if "mcp.servers" in selected:
             findings.append(_check_mcp_servers(home, profile_id, private_ids, hosts))
         if "auth.expiry" in selected:

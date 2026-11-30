@@ -910,6 +910,45 @@ def test_cron_job_health_warns_for_an_old_queued_record_without_opening_delivery
     assert "queued delivery records" not in compact.stdout
 
 
+def test_cron_job_model_call_evidence_does_not_change_status_or_enter_compact_output(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    payload = {"jobs": {
+        "hourly-agent": {"enabled": True, "schedule": {"kind": "interval", "minutes": 60}},
+        "unknown-agent": {"enabled": True, "no_agent": False, "schedule": {"kind": "unsupported"}},
+        "local-job": {"enabled": True, "no_agent": True, "schedule": {"kind": "interval", "minutes": 15}},
+        "disabled-agent": {"enabled": False, "schedule": {"kind": "interval", "minutes": 5}},
+    }}
+    jobs_path = home / "cron" / "jobs.json"
+    jobs_path.write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    clean = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert clean.returncode == 0, clean.stderr
+    clean_finding = next(item for item in json.loads(clean.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert clean_finding["status"] == "pass"
+    assert "model_calling_jobs: 2" in clean_finding["evidence"]
+    assert "model_calling_runs_per_day: 24.00" in clean_finding["evidence"]
+
+    payload["jobs"]["hourly-agent"]["last_delivery_error"] = "synthetic send failure"
+    jobs_path.write_text(json.dumps(payload), encoding="utf-8")
+    warned = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+    assert warned.returncode == 0, warned.stderr
+    warned_finding = next(item for item in json.loads(warned.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert warned_finding["status"] == "warn"
+    assert "model_calling_jobs: 2" in warned_finding["evidence"]
+    assert "model_calling_runs_per_day: 24.00" in warned_finding["evidence"]
+
+    compact = run_check(tmp_path, home, executable, "--checks", "cron.job_health")
+    verbose = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--verbose")
+    assert compact.returncode == verbose.returncode == 0
+    assert "Scheduled job health" in compact.stdout
+    for label in ("model_calling_jobs", "model_calling_runs_per_day"):
+        assert label not in compact.stdout
+        assert label in verbose.stdout
+
+
 def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
