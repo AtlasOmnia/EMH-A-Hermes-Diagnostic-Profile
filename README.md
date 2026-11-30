@@ -103,7 +103,7 @@ This no-agent job makes no model call. It compares findings with the previous sn
 
 ## Safety and scope
 
-Investigation is read-only first. The default checker is offline; its Hermes version/help probes may update Hermes's own install lock. Add `--no-hermes-exec` to skip all Hermes subprocesses. The separate `--native` option may make network calls and a transient write, so it requires its own approval.
+Investigation is read-only first. The checker itself reads files only, but it runs `hermes --version`, which may do Hermes's own daily update lookup and refresh its update cache; Hermes's help probes may also update its install lock. For a strictly offline, no-write run, add `--no-hermes-exec` to skip all Hermes subprocesses. The separate `--native` option may make network calls and a transient write, so it requires its own approval.
 
 Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it. EMH does not automatically update or restart Hermes, change providers, models, credentials, or live configuration, delete memories or sessions, repair databases, prune data, remove plugins, run destructive Git commands, upload debug data, send telemetry, publish issues, or install cron jobs, MCP servers, or plugins. Issue, push, PR, and merge remain separate approvals. Approved destructive or difficult-to-reverse work requires a backup first. Never provide raw secrets; redact keys, tokens, passwords, cookies, private URLs, phone numbers, and comparable identifiers.
 

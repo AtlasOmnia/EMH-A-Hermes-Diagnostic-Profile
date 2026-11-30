@@ -2887,7 +2887,7 @@ def _parser() -> argparse.ArgumentParser:
     selection.add_argument("--all-profiles", action="store_true", help="explicitly check the complete profile inventory")
     parser.add_argument("--native", action="store_true", help="opt in to native Hermes doctor commands")
     parser.add_argument("--no-hermes-exec", action="store_true",
-                        help="skip all Hermes CLI subprocesses; run filesystem-only checks")
+                        help="skip all Hermes CLI subprocesses (hermes --version may do its own daily update lookup and cache write); run strictly offline, filesystem-only checks")
     parser.add_argument("--json", action="store_true", help="emit schema-versioned JSON findings")
     parser.add_argument("--verbose", action="store_true", help="show the full per-check evidence table")
     parser.add_argument("--checks", metavar="ID,...", help="comma-separated check IDs")
