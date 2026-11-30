@@ -216,6 +216,82 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
             "cron.store_readable", "state.db.presence"}.issubset(ids)
 
 
+@pytest.mark.parametrize(
+    ("version_output", "expected_status"),
+    [
+        ("Hermes Agent v0.23.5" + chr(10) + "Up to date" + chr(10), "pass"),
+        ("Hermes Agent v0.23.5" + chr(10), "unknown"),
+    ],
+)
+def test_hermes_update_status_uses_only_supported_version_phrases(tmp_path, version_output, expected_status):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",), version_output=version_output)
+
+    result = run_check(tmp_path, home, executable, "--checks", "hermes.update_available", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "hermes.update_available")
+    assert finding["status"] == expected_status
+
+
+def test_hermes_update_available_reuses_one_version_probe_and_shows_backup_advice(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    calls = tmp_path / "calls.log"
+    output = (
+        "Hermes Agent v0.23.5" + chr(10)
+        + "Install directory: /opt/hermes" + chr(10)
+        + "Install method: git" + chr(10)
+        + "Update available: v0.23.6 — run hermes update" + chr(10)
+    )
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin", names=("default",), version_output=output, all_calls_path=calls)
+
+    result = run_check(tmp_path, home, executable, "--checks",
+                       "hermes.executable,hermes.update_available", "--json")
+
+    assert result.returncode == 0, result.stderr
+    findings = {item["id"]: item for item in json.loads(result.stdout)["findings"]}
+    assert findings["hermes.executable"]["status"] == "pass"
+    assert findings["hermes.update_available"]["status"] == "warn"
+    assert findings["hermes.update_available"]["severity"] == "low"
+    assert findings["hermes.update_available"]["title"] == "Hermes update available"
+    assert calls.read_text(encoding="utf-8").splitlines() == ["--version"]
+
+    compact = run_check(tmp_path, home, executable, "--checks", "hermes.update_available")
+    assert compact.returncode == 0, compact.stderr
+    assert "Hermes update available → Back up first, then update: hermes update --backup" in compact.stdout
+
+
+def test_hermes_update_status_is_unknown_when_execution_is_skipped_or_fails(tmp_path):
+    factory = load_factory()
+    output = "Hermes Agent v0.23.5" + chr(10) + "Update available: v0.23.6" + chr(10)
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    calls = tmp_path / "skipped.log"
+    skipped = factory.write_fake_hermes(
+        tmp_path / "bin-skipped", names=("default",), version_output=output, all_calls_path=calls)
+
+    skipped_result = run_check(tmp_path / "skip", home, skipped,
+                               "--no-hermes-exec", "--checks", "hermes.update_available", "--json")
+
+    assert skipped_result.returncode == 0, skipped_result.stderr
+    skipped_finding = next(item for item in json.loads(skipped_result.stdout)["findings"]
+                            if item["id"] == "hermes.update_available")
+    assert skipped_finding["status"] == "unknown"
+    assert not calls.exists()
+
+    failed = factory.write_fake_hermes(
+        tmp_path / "bin-failed", names=("default",), version_output=output, version_exit_code=7)
+    failed_result = run_check(tmp_path / "fail", home, failed,
+                              "--checks", "hermes.update_available", "--json")
+    assert failed_result.returncode == 0, failed_result.stderr
+    failed_finding = next(item for item in json.loads(failed_result.stdout)["findings"]
+                          if item["id"] == "hermes.update_available")
+    assert failed_finding["status"] == "unknown"
+
+
 def test_check_runs_log_signatures_for_targeted_profiles_and_merges_summary(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=("northstar",))

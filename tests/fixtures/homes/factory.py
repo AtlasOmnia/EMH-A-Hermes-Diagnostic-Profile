@@ -138,7 +138,7 @@ def profile_listing(names, orphan_aliases=(), *, real_format=False, incomplete_p
 
 
 def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases=(), renamed=False,
-                      version_output=None, calls_path=None, all_calls_path=None, sleep_seconds=0,
+                      version_output=None, version_exit_code=0, calls_path=None, all_calls_path=None, sleep_seconds=0,
                       real_profile_listing=False, incomplete_profiles=(), shared_push_profiles=(),
                       warning_lines=(), profile_listing_text=None):
     """Create a fake Hermes executable; use a .cmd trampoline on Windows."""
@@ -153,6 +153,7 @@ def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases
     )
     embedded = {
         "version": version_output,
+        "version_exit_code": version_exit_code,
         "root_help": ROOT_HELP,
         "profile_help": profile_help,
         "cron_help": CRON_HELP,
@@ -175,6 +176,8 @@ def write_fake_hermes(bin_dir, *, names=("default", "northstar"), orphan_aliases
         "    time.sleep(DATA['sleep_seconds'])\n"
         "if args == ['--version']:\n"
         "    print(DATA['version'])\n"
+        "    if DATA['version_exit_code']:\n"
+        "        sys.exit(DATA['version_exit_code'])\n"
         "elif args in (['--help'], ['-h']):\n"
         "    print(DATA['root_help'], end='')\n"
         "elif args == ['profile', '--help']:\n"

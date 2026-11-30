@@ -37,6 +37,7 @@ STATUS_NAMES = ("pass", "warn", "fail", "unsupported", "unknown")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 CHECK_IDS = (
     "hermes.executable",
+    "hermes.update_available",
     "hermes.capabilities",
     "profiles.inventory",
     "profiles.config_drift",
@@ -61,6 +62,7 @@ _LOG_SIGNATURE_ACTIONS: Optional[Dict[str, str]] = None
 
 PLAIN_CHECK_NAMES = {
     "hermes.executable": "Hermes CLI",
+    "hermes.update_available": "Hermes update available",
     "hermes.capabilities": "Hermes CLI commands",
     "profiles.inventory": "Profile roster",
     "profiles.config_drift": "Profile settings differ",
@@ -87,6 +89,7 @@ PLAIN_CHECK_NAMES = {
 
 CHECK_ACTIONS = {
     "hermes.executable": "Check that Hermes is installed and on PATH.",
+    "hermes.update_available": "Back up first, then update: hermes update --backup.",
     "hermes.capabilities": "Check the installed Hermes version and supported commands.",
     "profiles.inventory": "Run hermes profile list.",
     "profiles.config_drift": "Review the differences; align settings only if unintended.",
@@ -236,6 +239,17 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
         captured.extend(OUTPUT_MARKER)
     output = captured.decode("utf-8", errors="replace").strip()
     return CommandResult(output, process.returncode, timed_out, state["truncated"])
+
+
+def _update_state(text: Optional[str]) -> str:
+    """Classify Hermes' own update line (same phrases as release-intelligence source_status.py)."""
+    if not text:
+        return "unknown"
+    if re.search(r"^Update available:", text, re.MULTILINE):
+        return "available"
+    if re.search(r"^Up to date\b", text, re.MULTILINE | re.IGNORECASE):
+        return "current"
+    return "unknown"
 
 
 def _parse_version(text: str) -> Optional[str]:
@@ -2427,10 +2441,13 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     executable = _find_hermes(args.hermes)
 
     version = None
-    if not args.no_hermes_exec and executable is not None and "hermes.executable" in selected:
+    version_output = None
+    if (not args.no_hermes_exec and executable is not None
+            and selected.intersection(("hermes.executable", "hermes.update_available"))):
         version_result = run_bounded(executable, ("--version",))
         if not version_result.timed_out and version_result.returncode == 0:
             version = _parse_version(version_result.output)
+            version_output = version_result.output
 
     inventory_requested = "profiles.inventory" in selected
     needs_profile_roster = inventory_requested and args.all_profiles
@@ -2474,6 +2491,26 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             status, severity, evidence = "unknown", "medium", "Hermes version could not be read or parsed."
         findings.append(_finding("hermes.executable", None, status, severity, "Hermes executable",
                                  evidence, ("--version",), private_ids, hosts))
+
+    if "hermes.update_available" in selected:
+        update_state = _update_state(version_output)
+        if args.no_hermes_exec:
+            status, severity = "unknown", "info"
+            evidence = "Update status not checked: --no-hermes-exec skipped Hermes CLI execution."
+        elif executable is None or version_output is None:
+            status, severity = "unknown", "info"
+            evidence = "Update status unavailable: Hermes version output could not be read."
+        elif update_state == "available":
+            status, severity = "warn", "low"
+            evidence = "Hermes reports an update is available."
+        elif update_state == "current":
+            status, severity = "pass", "info"
+            evidence = "Hermes reports it is up to date."
+        else:
+            status, severity = "unknown", "info"
+            evidence = "Hermes version output did not state update status."
+        findings.append(_finding("hermes.update_available", None, status, severity,
+                                 "Hermes update available", evidence, ("--version",), private_ids, hosts))
 
     if "hermes.capabilities" in selected:
         missing = [path for path, result in capability_results.items() if result[0] == "unsupported"]
