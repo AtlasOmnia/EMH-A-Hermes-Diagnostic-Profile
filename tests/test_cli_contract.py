@@ -58,3 +58,35 @@ def test_contract_rejects_a_renamed_profile_command_fixture():
 
     with pytest.raises(AssertionError, match="profile list"):
         assert_contract(collect_contract(ROOT), renamed)
+
+
+def test_contract_rejects_a_flag_supported_only_by_another_command():
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    supported = {
+        "commands": [["update"]],
+        "flags": ["--backup"],
+        "invocations": [{"words": ["update"], "flags": ["--backup"]}],
+    }
+    assert_contract(supported, snapshot)
+
+    reference = {
+        "commands": [["backup"]],
+        "flags": ["--backup"],
+        "invocations": [{"words": ["backup"], "flags": ["--backup"]}],
+    }
+    with pytest.raises(AssertionError, match=r"backup.*--backup"):
+        assert_contract(reference, snapshot)
+
+
+def test_contract_collects_common_question_references(tmp_path):
+    faq = tmp_path / "skills" / "emh-runtime" / "references" / "common-questions.md"
+    faq.parent.mkdir(parents=True)
+    faq.write_text("Check `hermes update --check` before retrying.\n", encoding="utf-8")
+
+    references = collect_contract(tmp_path)
+
+    assert ["update"] in references["commands"]
+    assert any(
+        invocation["words"] == ["update"] and invocation["flags"] == ["--check"]
+        for invocation in references["invocations"]
+    )

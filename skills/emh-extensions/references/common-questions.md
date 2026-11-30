@@ -30,9 +30,9 @@ Next step: Confirm the skill is listed for the intended profile, then check a fr
 ### Why are tools from my configured MCP server missing or stale?
 Short answer: A configured server and selected tools do not prove that the server connected, its current tool schema reached the model, or the active session refreshed. `hermes mcp list` shows configured servers and selections, not live reachability or the session schema. [Confirmed in installed source]
 Check: mcp.servers | `hermes mcp list` | local configuration and selection only
-Next step: Compare the intended profile and configured tool selection first; any live connection test may contact an external server and needs separate approval. Need your OK? Yes before a live test
+Next step: Compare the intended profile and configured tool selection first. Ask for separate approval before a live connection test that may contact an external server. Need your OK? Yes
 
 ### Why does MCP OAuth work in the CLI but fail in the gateway?
 Short answer: The CLI and gateway can run with different profile homes or process environments, so a CLI login does not prove the gateway can access the same authorization state. `hermes mcp list` does not reveal tokens or verify gateway authentication. [Confirmed in installed source]
 Check: mcp.servers | `hermes mcp list` | server configuration only, not OAuth state or gateway access
-Next step: Compare the effective profile and home for both processes without exposing tokens; do not reauthenticate or restart the gateway as a probe. Need your OK? Yes before reauthentication or restart
+Next step: Compare the effective profile and home for both processes without exposing tokens; do not reauthenticate or restart the gateway as a probe. Ask for separate approval before reauthentication or a restart. Need your OK? Yes
