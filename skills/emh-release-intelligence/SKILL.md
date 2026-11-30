@@ -1,7 +1,7 @@
 ---
 name: emh-release-intelligence
 description: Use when comparing installed Hermes source or investigating release/update evidence.
-version: 0.5.0
+version: 0.5.1
 author: Jonathan Rivera
 license: MIT
 platforms: [linux, macos, windows]

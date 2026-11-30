@@ -47,16 +47,23 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 ## Unreleased
 
+### Convention
+
+- Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
+
+## 0.5.1 — 2026-11-30
+
+### Added
+
+- Promoted two redacted community diagnostics: bounded lean-compression stall triage in `emh-runtime`, and Windows installer `EBADENGINE` compatibility triage in `emh-release-intelligence`.
+
 ### Changed
 
-- Aligned all six skill versions with the distribution version (`0.5.0`); skill versions now move with every release.
+- Aligned all six skill versions with the distribution version (`0.5.1`); skill versions now move with every release.
 - Updated the README for 0.5: added the "Answers" role (common-questions guides) and noted it in the skill reference.
 - Refreshed the infographic: new uniform artwork, corrected quote ("I am sworn to do no harm"), and a new "How EMH answers" row for common questions.
 - Rewrote the README for first-time users and updated the infographic to show the check, watch, learn, and rescue flows.
 
-### Convention
-
-- Keep unreleased changes here until the weekly release-note cut; retain the full historical record below.
 
 ## 0.3.1 — 2026-11-28
 

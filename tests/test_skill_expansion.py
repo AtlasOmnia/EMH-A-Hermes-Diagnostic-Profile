@@ -51,8 +51,8 @@ DOMAIN_REFERENCES = {
 }
 COMMON_QUESTION_COUNTS = {
     "emh-triage": 2,
-    "emh-release-intelligence": 3,
-    "emh-runtime": 16,
+    "emh-release-intelligence": 4,
+    "emh-runtime": 17,
     "emh-gateway": 10,
     "emh-extensions": 7,
 }

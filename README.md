@@ -10,7 +10,7 @@ EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or a
 
 For a plain-language introduction, see the [user guide](docs/user-guide.md).
 
-Distribution version: `0.5.0`.
+Distribution version: `0.5.1`.
 
 ## What EMH does
 
@@ -156,12 +156,12 @@ The distribution contains exactly six class-level skills. Every skill carries th
 
 | Skill | Version | Scope |
 | --- | --- | --- |
-| `emh-triage` | `0.5.0` | Entry: interpret `emh check` JSON and native doctor evidence, route common questions to the owning skill, label confidence, choose a safe route, and request consent |
-| `emh-runtime` | `0.5.0` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
-| `emh-gateway` | `0.5.0` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
-| `emh-extensions` | `0.5.0` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
-| `emh-rescue-media` | `0.5.0` | Preservation-first state recovery and standalone rescue-media workflows |
-| `emh-release-intelligence` | `0.5.0` | Offline version/regression comparison, update recovery, and bounded community evidence |
+| `emh-triage` | `0.5.1` | Entry: interpret `emh check` JSON and native doctor evidence, route common questions to the owning skill, label confidence, choose a safe route, and request consent |
+| `emh-runtime` | `0.5.1` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
+| `emh-gateway` | `0.5.1` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
+| `emh-extensions` | `0.5.1` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
+| `emh-rescue-media` | `0.5.1` | Preservation-first state recovery and standalone rescue-media workflows |
+| `emh-release-intelligence` | `0.5.1` | Offline version/regression comparison, update recovery, and bounded community evidence |
 
 ## License
 

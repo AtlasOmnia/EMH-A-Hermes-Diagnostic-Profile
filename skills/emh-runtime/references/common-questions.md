@@ -81,3 +81,8 @@ Next step: Confirm the target profile and review how pending writes are handled 
 Short answer: The default chat model and the separate `auxiliary.vision.provider` route are distinct settings; changing one does not prove the other changed. A working image tool also does not prove which provider handled a particular request. [Confirmed in installed source]
 Check: hermes.capabilities | none (advice) | none (advice)
 Next step: Verify the active profile's vision route and a fresh session before changing it; a live image request may send private content or incur cost. Need your OK? Yes
+
+### Why can lean compression stall on one model or provider?
+Short answer: A stalled `compression.tail_mode: lean` summary can be model- or provider-specific; the current runtime also supports `legacy`, and `auxiliary.compression` can use a separate route. A community workaround is not a universal fix. [Confirmed in installed source]
+Check: hermes.capabilities | none (advice) | none (advice)
+Next step: Preserve the current configuration, then with approval test `compression.tail_mode: legacy` or a bounded auxiliary compression model with reasoning disabled; verify the same long-session compression behavior and confirm no messages were lost. Need your OK? Yes

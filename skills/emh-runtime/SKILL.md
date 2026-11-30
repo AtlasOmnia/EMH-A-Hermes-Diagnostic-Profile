@@ -1,7 +1,7 @@
 ---
 name: emh-runtime
 description: Use when interpreting provider, memory, interface, host, session, or worker evidence.
-version: 0.5.0
+version: 0.5.1
 author: Jonathan Rivera
 license: MIT
 platforms:

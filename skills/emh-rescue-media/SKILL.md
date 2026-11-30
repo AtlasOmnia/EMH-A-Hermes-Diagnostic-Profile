@@ -1,7 +1,7 @@
 ---
 name: emh-rescue-media
 description: Use when preparing or using portable, preservation-first Hermes recovery media.
-version: 0.5.0
+version: 0.5.1
 author: Jonathan Rivera
 license: MIT
 platforms: [linux, macos, windows]

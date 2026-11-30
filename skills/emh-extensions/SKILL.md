@@ -1,7 +1,7 @@
 ---
 name: emh-extensions
 description: Use when interpreting skill, plugin, MCP, hook, or tool-call registration and execution evidence.
-version: 0.5.0
+version: 0.5.1
 author: Jonathan Rivera
 license: MIT
 platforms:

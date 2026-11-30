@@ -16,3 +16,8 @@ Next step: Verify the running container and its configured image without deletin
 Short answer: `hermes backup -o <protected-path>` archives the Hermes home; `hermes profile export <profile>` and `hermes profile import --name <new-name> <archive>` move one profile. Profile exports exclude stored credential files, while a full-home archive can contain sensitive state. [Confirmed in installed source]
 Check: profiles.inventory | `hermes profile list` | local profile inventory
 Next step: Choose whole-home or single-profile scope, store the archive with access controls, and verify it opens; import only to the chosen named-profile target. Need your OK? Yes
+
+### How should I handle a Windows installer `EBADENGINE` failure?
+Short answer: `EBADENGINE` is a runtime compatibility signal, not a reason to uninstall Hermes or delete its state. Record the actual Node and npm versions, compare them with the current installer's supported ranges, and prefer its managed compatible runtime; a historical npm workaround is not universal. [Confirmed in installed source]
+Check: hermes.executable | none (advice) | installer log and runtime versions
+Next step: Close Desktop, preserve settings, and rerun only after the installer reports a supported Node/npm combination; if it still fails, keep the exact package error for a redacted escalation. Need your OK? No

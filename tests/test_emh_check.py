@@ -207,7 +207,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.5.0"
+    assert report["emh_version"] == "0.5.1"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
@@ -1467,7 +1467,7 @@ def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
         ("logs.scan", "Hermes log scan"),
     ))
     report = {
-        "emh_version": "0.5.0", "targets": profiles, "mode": {"native": False},
+        "emh_version": "0.5.1", "targets": profiles, "mode": {"native": False},
         "findings": findings,
         "summary": {"counts": {"pass": 172, "warn": 8, "fail": 1, "unsupported": 0, "unknown": 2}},
     }
@@ -1486,7 +1486,7 @@ def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
                for line in lines) == 1
 
     healthy = {
-        "emh_version": "0.5.0", "targets": profiles[:1], "mode": {"native": False},
+        "emh_version": "0.5.1", "targets": profiles[:1], "mode": {"native": False},
         "findings": [],
         "summary": {"counts": {"pass": 4, "warn": 0, "fail": 0, "unsupported": 0, "unknown": 0}},
     }
@@ -1525,7 +1525,7 @@ def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
         "plain_action": "Review this warning.",
     } for index in range(8))
     report = {
-        "emh_version": "0.5.0", "targets": ["profile-1"], "mode": {"native": False},
+        "emh_version": "0.5.1", "targets": ["profile-1"], "mode": {"native": False},
         "findings": findings,
         "summary": {"counts": {"pass": 172, "warn": 8, "fail": 2, "unsupported": 0, "unknown": 2}},
     }
