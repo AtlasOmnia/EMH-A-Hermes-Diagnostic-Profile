@@ -55,12 +55,9 @@ PUBLIC_COMMANDS = {
     ("hermes", "tools", "list"),
 }
 EXPECTED_SKILL_VERSIONS = {
-    "emh-triage": "0.2.0",
-    "emh-runtime": "0.2.0",
-    "emh-gateway": "0.2.0",
-    "emh-extensions": "0.2.0",
-    "emh-rescue-media": "0.2.0",
-    "emh-release-intelligence": "0.2.0",
+    name: re.search(r"^version:\s*(\S+)", (ROOT / "distribution.yaml").read_text(encoding="utf-8"), re.M).group(1)
+    for name in ("emh-triage", "emh-runtime", "emh-gateway", "emh-extensions", "emh-rescue-media",
+                 "emh-release-intelligence")
 }
 
 COMMON_QUESTION_RELATIVE_PATHS = (

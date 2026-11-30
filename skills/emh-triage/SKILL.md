@@ -1,7 +1,7 @@
 ---
 name: emh-triage
 description: Use when interpreting EMH check output or routing a Hermes failure to safe next evidence.
-version: 0.2.0
+version: 0.5.0
 author: Jonathan Rivera
 license: MIT
 platforms:

@@ -1,7 +1,7 @@
 ---
 name: emh-gateway
 description: Use when interpreting gateway, adapter, profile-scoped cron, or message-delivery evidence.
-version: 0.2.0
+version: 0.5.0
 author: Jonathan Rivera
 license: MIT
 platforms:

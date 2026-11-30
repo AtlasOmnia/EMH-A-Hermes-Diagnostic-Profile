@@ -7,12 +7,9 @@ import yaml
 ROOT = Path(__file__).parents[1]
 SKILLS_ROOT = ROOT / "skills"
 EXPECTED_VERSIONS = {
-    "emh-triage": "0.2.0",
-    "emh-runtime": "0.2.0",
-    "emh-gateway": "0.2.0",
-    "emh-extensions": "0.2.0",
-    "emh-rescue-media": "0.2.0",
-    "emh-release-intelligence": "0.2.0",
+    name: yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))["version"]
+    for name in ("emh-triage", "emh-runtime", "emh-gateway", "emh-extensions", "emh-rescue-media",
+                 "emh-release-intelligence")
 }
 V02_SKILLS = tuple(EXPECTED_VERSIONS)
 REQUIRED_SECTIONS = (
@@ -165,7 +162,7 @@ def test_v02_frontmatter_is_real_yaml_and_matches_public_contract():
         assert metadata["name"] == name
         assert metadata["description"].startswith("Use when ")
         assert len(metadata["description"]) <= 240
-        assert metadata["version"] == "0.2.0"
+        assert metadata["version"] == EXPECTED_VERSIONS[name]
         assert metadata["author"] == "Jonathan Rivera"
         assert metadata["license"] == "MIT"
         assert metadata["platforms"] == ["linux", "macos", "windows"]
