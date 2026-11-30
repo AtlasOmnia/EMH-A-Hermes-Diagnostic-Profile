@@ -14,14 +14,15 @@ Distribution version: `0.4.1`.
 
 ## What EMH does
 
-- **Checks** — Run `emh check --all-profiles` to check every profile and scan bounded logs for redacted problem patterns.
+- **Checks** — From the repository root, run `python skills/emh-triage/scripts/emh_check.py --all-profiles` to check every profile and scan bounded logs for redacted problem patterns. Default output is compact plain English; add `--verbose` for the full table or `--json` for machine-readable findings.
 - **Watches** — The optional no-agent nightly watch compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings without a model call.
 - **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
 - **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
 
 ## What's new in 0.4
 
-- Run `emh check` across every profile with `--all-profiles`.
+- Run `python skills/emh-triage/scripts/emh_check.py --all-profiles` to check every profile.
+- Default check output is compact plain English; add `--verbose` for the full table or `--json` for machine-readable findings.
 - Scan bounded logs for redacted signature findings.
 - Use a free no-agent nightly watch that stays silent when healthy.
 - Explore six focused skills for routing diagnostics.
@@ -49,6 +50,22 @@ hermes --profile emh chat
 ```bash
 python skills/emh-triage/scripts/emh_check.py --all-profiles
 ```
+
+Example default output:
+
+```text
+EMH Check — 1 fail, 2 warnings, 1 unchecked (42 passed, 6 profiles)
+Let's stabilize this first.
+FAIL:
+- Provider login rejected → Check API keys with hermes auth list.
+WARN:
+- Provider login expiry (2 profiles) → Refresh expiring tokens; check with hermes auth list.
+UNCHECKED (not confirmed healthy):
+- Profile roster could not be confirmed → Run hermes profile list.
+Details: emh check --verbose | Machine output: --json
+```
+
+Use `python skills/emh-triage/scripts/emh_check.py --all-profiles --verbose` for the full per-check table, or add `--json` for schema-versioned findings.
 
 To try the profile with its canonical one-shot greeting, run:
 
@@ -96,7 +113,7 @@ EMH labels evidence as Observed, Reproduced, Confirmed in installed source, Offi
 
 Separate from the free no-agent `emh-nightly` watch above, `setup` may offer two optional agent-based jobs on the default profile. Each needs separate consent. Every run is a billed model call on the configured provider; the job prompt and its read-only results are supplied to that provider. If both jobs are enabled, expect about 30 nightly runs plus 4-5 weekly runs, approximately 34-35 billed calls per month. The monetary cost depends on the configured provider, model, and usage. The free no-agent watch is not part of those billed calls.
 
-- **Agent-based nightly health review** — daily at 03:00 (`0 3 * * *`). It reads bounded `emh check --json` findings plus bounded excerpts or metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity or live check remains a separate opt-in action.
+- **Agent-based nightly health review** — daily at 03:00 (`0 3 * * *`). It reads bounded `python skills/emh-triage/scripts/emh_check.py --all-profiles --json` findings plus bounded excerpts or metadata from `MEMORY.md`, `USER.md`, `state.db`, `cron/jobs.json`, and `cron/executions.db`. Retention data is inspected only when both paths are explicitly configured; default Hermes session retention needs no separate prune script or log. It does not duplicate native doctor checks, contact external services, or repair state. Any native connectivity or live check remains a separate opt-in action.
 - **Repo update-check** — Mondays at 04:00 (`0 4 * * 1`). It reads the installed distribution version, the recorded source's latest commit, and the `CHANGELOG` delta, then reports availability without applying updates.
 
 Neither agent-based job is registered unless you consent to that specific job. The provider's actual per-call price is not estimated here.
