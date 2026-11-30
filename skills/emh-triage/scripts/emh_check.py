@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -36,6 +37,7 @@ STATUS_NAMES = ("pass", "warn", "fail", "unsupported", "unknown")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 CHECK_IDS = (
     "hermes.executable",
+    "hermes.update_available",
     "hermes.capabilities",
     "profiles.inventory",
     "profiles.config_drift",
@@ -45,6 +47,9 @@ CHECK_IDS = (
     "cron.store_readable",
     "cron.job_health",
     "mcp.servers",
+    "memory.provider_ready",
+    "memory.builtin_capacity",
+    "plugins.disabled_by_update",
     "auth.expiry",
     "state.db.presence",
     "state.db.wal",
@@ -57,6 +62,7 @@ _LOG_SIGNATURE_ACTIONS: Optional[Dict[str, str]] = None
 
 PLAIN_CHECK_NAMES = {
     "hermes.executable": "Hermes CLI",
+    "hermes.update_available": "Hermes update available",
     "hermes.capabilities": "Hermes CLI commands",
     "profiles.inventory": "Profile roster",
     "profiles.config_drift": "Profile settings differ",
@@ -68,6 +74,9 @@ PLAIN_CHECK_NAMES = {
     "cron.store_readable": "Scheduled-job file",
     "cron.job_health": "Scheduled job health",
     "mcp.servers": "MCP server commands",
+    "memory.provider_ready": "Memory provider not installed",
+    "memory.builtin_capacity": "Built-in memory is full",
+    "plugins.disabled_by_update": "Plugin turned off by an update",
     "auth.expiry": "Provider login expiry",
     "state.db.presence": "State database file",
     "state.db.wal": "State database growth",
@@ -80,6 +89,7 @@ PLAIN_CHECK_NAMES = {
 
 CHECK_ACTIONS = {
     "hermes.executable": "Check that Hermes is installed and on PATH.",
+    "hermes.update_available": "Back up first, then update: hermes update --backup.",
     "hermes.capabilities": "Check the installed Hermes version and supported commands.",
     "profiles.inventory": "Run hermes profile list.",
     "profiles.config_drift": "Review the differences; align settings only if unintended.",
@@ -91,11 +101,26 @@ CHECK_ACTIONS = {
     "cron.store_readable": "Inspect with hermes cron doctor.",
     "cron.job_health": "Inspect with hermes cron doctor.",
     "mcp.servers": "Review configured server commands; endpoints were not contacted.",
+    "memory.provider_ready": "Install or reselect it: hermes memory setup.",
+    "memory.builtin_capacity": "Trim or consolidate old entries.",
+    "plugins.disabled_by_update": "Re-enable with hermes plugins enable <name>.",
     "auth.expiry": "Refresh expiring tokens; check with hermes auth list.",
     "state.db.presence": "Confirm the selected Hermes home and database path.",
     "state.db.wal": "Back up before considering database cleanup.",
     "logs.scan": "Narrow the scan with --profile.",
     "runner.error": "Retry with a narrower read-only scope.",
+}
+
+# Problem-shaped titles read badly as "X could not be confirmed"; use neutral names.
+PLAIN_UNKNOWN_NAMES = {
+    "memory.provider_ready": "Memory provider",
+    "memory.builtin_capacity": "Built-in memory size",
+    "plugins.disabled_by_update": "Plugin update state",
+    "hermes.update_available": "Hermes update status",
+}
+UNKNOWN_CHECK_ACTIONS = {
+    "memory.provider_ready": "Confirm with hermes memory status.",
+    "hermes.update_available": "Check with hermes --version.",
 }
 
 HEALTHY_PERSONA_LINES = (
@@ -226,6 +251,17 @@ def run_bounded(executable: Path, arguments: Sequence[str], *, timeout: int = CO
         captured.extend(OUTPUT_MARKER)
     output = captured.decode("utf-8", errors="replace").strip()
     return CommandResult(output, process.returncode, timed_out, state["truncated"])
+
+
+def _update_state(text: Optional[str]) -> str:
+    """Classify Hermes' own update line (same phrases as release-intelligence source_status.py)."""
+    if not text:
+        return "unknown"
+    if re.search(r"^Update available:", text, re.MULTILINE):
+        return "available"
+    if re.search(r"^Up to date\b", text, re.MULTILINE | re.IGNORECASE):
+        return "current"
+    return "unknown"
 
 
 def _parse_version(text: str) -> Optional[str]:
@@ -1292,11 +1328,12 @@ def _scoped_yaml_anchors(lines, alias_wants):
     return anchors
 
 
-def _parse_config_drift_stdlib(text: str):
+def _parse_config_drift_stdlib(text: str, extra_paths=(), strict_roots=()):
     lines = _scoped_yaml_lines(text)
     wanted_by_root = {}
-    for path in CONFIG_DRIFT_PATHS.values():
+    for path in (*CONFIG_DRIFT_PATHS.values(), *extra_paths):
         wanted_by_root.setdefault(path[0], set()).add(path[1])
+    strict_roots = set(strict_roots)
     result = {}
     alias_wants = _config_drift_alias_wants(lines, wanted_by_root)
     anchors = _scoped_yaml_anchors(lines, alias_wants)
@@ -1307,12 +1344,24 @@ def _parse_config_drift_stdlib(text: str):
         root_index, end, raw_value = block
         anchor, inline = _yaml_value_anchor(raw_value)
         if inline:
-            selected = _parse_drift_flow_section(inline, wanted, anchors)
+            if inline.startswith("{") or inline.startswith("*"):
+                selected = _parse_drift_flow_section(inline, wanted, anchors)
+            else:
+                parsed = _yaml_target_scalar(inline, anchors)
+                if parsed is None:
+                    selected = {}
+                elif isinstance(parsed, dict):
+                    selected = {key: value for key, value in parsed.items() if key in wanted}
+                elif root_key in strict_roots:
+                    raise ValueError("targeted YAML section is not a mapping")
+                else:
+                    selected = {}
             if anchor:
                 anchors[anchor] = selected
         else:
             selected, _ = _parse_selected_mapping_block(
-                lines, root_index + 1, end, 0, wanted, anchors, strict=False,
+                lines, root_index + 1, end, 0, wanted, anchors,
+                strict=root_key in strict_roots,
             )
             if anchor:
                 anchors[anchor] = selected
@@ -1329,6 +1378,37 @@ def _load_config_for_drift(home: Path):
     except ImportError:
         try:
             parsed = _parse_config_drift_stdlib(text)
+        except (ValueError, TypeError, RecursionError):
+            return None
+    else:
+        try:
+            parsed = yaml.safe_load(text)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _load_config_for_checks(home: Path, extra_paths=()):
+    """Read only the bounded config document; never execute Hermes or plugin code."""
+    path = home / "config.yaml"
+    text = _read_config_text(home)
+    if text is None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        return None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            parsed = _parse_config_drift_stdlib(
+                text,
+                extra_paths=extra_paths,
+                strict_roots={path[0] for path in extra_paths},
+            )
         except (ValueError, TypeError, RecursionError):
             return None
     else:
@@ -1389,6 +1469,297 @@ def _check_config_drift(homes, ids, private_ids, hosts):
         status, severity = "pass", "info"
     return _finding("profiles.config_drift", None, status, severity, "Profile config drift",
                     evidence, command, private_ids, hosts)
+
+
+def _plugin_tree_has_files(path: Path, *, limit: int = 10000) -> Optional[bool]:
+    """Inspect a plugin directory without following symlinks or reading file contents."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if path.is_symlink():
+        # Hermes loads symlinked plugin folders (e.g. a provider linked from its own venv).
+        # Follow only far enough to confirm a regular entry-point file exists; read nothing.
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if not target.is_dir():
+            return None
+        for marker in ("__init__.py", "plugin.yaml"):
+            candidate = target / marker
+            try:
+                if not candidate.is_symlink() and candidate.is_file():
+                    return True
+            except OSError:
+                return None
+        return None
+    if not path.is_dir():
+        return None
+    pending = [path]
+    entries_seen = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    entries_seen += 1
+                    if entries_seen > limit:
+                        return None
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            return True
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                    except OSError:
+                        return None
+        except OSError:
+            return None
+    return False
+
+
+def _bundled_plugins_dir(executable: Optional[Path]) -> Optional[Path]:
+    """Resolve Hermes' bundled plugin directory from its documented environment or source root."""
+    override = os.environ.get("HERMES_BUNDLED_PLUGINS", "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        try:
+            info = candidate.lstat()
+            if candidate.is_symlink() or not candidate.is_dir():
+                return None
+            return candidate
+        except OSError:
+            return None
+    if executable is None:
+        return None
+    try:
+        resolved = executable.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    for candidate in (resolved.parent, *resolved.parents):
+        try:
+            if (candidate.is_dir() and not candidate.is_symlink()
+                    and (candidate / "hermes_cli").is_dir()
+                    and (candidate / "plugins").is_dir()
+                    and not (candidate / "plugins").is_symlink()):
+                return candidate / "plugins"
+        except OSError:
+            continue
+    return None
+
+
+def _bundled_memory_provider_present(plugins_dir: Path, provider: str) -> Optional[bool]:
+    path = plugins_dir / "memory" / provider / "__init__.py"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if path.is_symlink():
+        return None
+    return path.is_file()
+
+
+def _check_memory_provider_ready(home: Path, profile_id: str, executable: Optional[Path],
+                                 private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml", "plugins")
+    config = _load_config_for_checks(home, extra_paths=(("memory", "provider"),))
+    if config is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider configuration could not be read safely.",
+                        command, private_ids, hosts)
+    memory = config.get("memory", {})
+    if memory is None:
+        memory = {}
+    if not isinstance(memory, dict):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider configuration has an unsupported shape.",
+                        command, private_ids, hosts)
+    provider = memory.get("provider", "")
+    if provider is None:
+        provider = ""
+    if not isinstance(provider, str):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider selection is not a text name.",
+                        command, private_ids, hosts)
+    provider = provider.strip()
+    if not provider or provider.casefold() == "builtin":
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Built-in memory is selected.",
+                        command, private_ids, hosts)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", provider):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Provider selection is not a filesystem plugin name.",
+                        command, private_ids, hosts)
+
+    home_install = _plugin_tree_has_files(home / "plugins" / provider)
+    if home_install is True:
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Memory provider files are present in this profile.",
+                        command, private_ids, hosts)
+    plugins_dir = _bundled_plugins_dir(executable)
+    if plugins_dir is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Hermes bundled plugin location could not be resolved.",
+                        command, private_ids, hosts)
+    bundled_install = _bundled_memory_provider_present(plugins_dir, provider)
+    if bundled_install is True:
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Memory provider entry point is present in the bundled files.",
+                        command, private_ids, hosts)
+    if home_install is None or bundled_install is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider installation metadata could not be checked safely.",
+                        command, private_ids, hosts)
+    return _finding("memory.provider_ready", profile_id, "warn", "low",
+                    "Memory provider readiness", "Memory provider not installed.",
+                    command, private_ids, hosts)
+
+
+MEMORY_CAPACITY_CONFIG_PATHS = (
+    ("memory", "memory_char_limit"),
+    ("memory", "user_char_limit"),
+)
+MEMORY_FILE_READ_LIMIT = 4 * 1024 * 1024
+
+
+def _memory_file_character_count(path: Path) -> Optional[Tuple[int, bool]]:
+    """Return a bounded decoded-character count and a missing flag, never the memory text."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 0, True
+    except OSError:
+        return None
+    if path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_size > MEMORY_FILE_READ_LIMIT:
+        return None
+    if not _is_readable_mode(info):
+        return None
+    descriptor = None
+    try:
+        descriptor = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MEMORY_FILE_READ_LIMIT:
+            return None
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = None
+            raw = handle.read(MEMORY_FILE_READ_LIMIT + 1)
+        if len(raw) > MEMORY_FILE_READ_LIMIT:
+            return None
+        return len(raw.decode("utf-8")), False
+    except (OSError, UnicodeError):
+        return None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _check_memory_builtin_capacity(home: Path, profile_id: str, private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml", "memories/MEMORY.md", "memories/USER.md")
+    config = _load_config_for_checks(home, extra_paths=MEMORY_CAPACITY_CONFIG_PATHS)
+    if config is None:
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Memory limits could not be read safely.",
+                        command, private_ids, hosts)
+    memory_config = config.get("memory", {})
+    if memory_config is None:
+        memory_config = {}
+    if not isinstance(memory_config, dict):
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Memory limits have an unsupported configuration shape.",
+                        command, private_ids, hosts)
+    limits = {}
+    for key, default in (("memory_char_limit", 2200), ("user_char_limit", 1375)):
+        value = memory_config.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                            "Built-in memory capacity", "Memory character limits are not valid positive integers.",
+                            command, private_ids, hosts)
+        limits[key] = value
+
+    memory_root = home / "memories"
+    try:
+        root_info = memory_root.lstat()
+    except FileNotFoundError:
+        root_info = None
+    except OSError:
+        root_info = False
+    if root_info is False or (root_info is not None and
+                              (memory_root.is_symlink() or not stat.S_ISDIR(root_info.st_mode))):
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Built-in memory directory metadata could not be checked safely.",
+                        command, private_ids, hosts)
+
+    rows = []
+    for filename, label, limit_key in (("MEMORY.md", "agent memory", "memory_char_limit"),
+                                       ("USER.md", "user profile", "user_char_limit")):
+        count = (0, True) if root_info is None else _memory_file_character_count(memory_root / filename)
+        if count is None:
+            return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                            "Built-in memory capacity", "Built-in memory file metadata or text could not be counted safely.",
+                            command, private_ids, hosts)
+        chars, missing = count
+        rows.append((label, chars, limits[limit_key], missing))
+    full_count = sum(chars >= limit for _label, chars, limit, _missing in rows)
+    evidence = "Built-in memory character counts: " + "; ".join(
+        "{}: {}{} of {} chars".format(label, "missing, " if missing else "", chars, limit)
+        for label, chars, limit, missing in rows
+    ) + "; at or over limit: {} file(s).".format(full_count)
+    return _finding("memory.builtin_capacity", profile_id,
+                    "warn" if full_count else "pass", "low" if full_count else "info",
+                    "Built-in memory capacity", evidence, command, private_ids, hosts)
+
+
+PLUGIN_UPDATE_CONFIG_PATHS = (
+    ("plugins", "disabled_by_update"),
+    ("plugins", "disabled"),
+)
+PLUGIN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+MAX_PLUGIN_NAMES_EVIDENCE = 20
+
+
+def _check_plugins_disabled_by_update(home: Path, profile_id: str, private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml")
+    config = _load_config_for_checks(home, extra_paths=PLUGIN_UPDATE_CONFIG_PATHS)
+    if config is None:
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin update state could not be read safely.",
+                        command, private_ids, hosts)
+    plugins = config.get("plugins", {})
+    if plugins is None:
+        plugins = {}
+    if not isinstance(plugins, dict):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin configuration has an unsupported shape.",
+                        command, private_ids, hosts)
+    recorded = plugins.get("disabled_by_update") or {}
+    disabled = plugins.get("disabled") or []
+    if not isinstance(recorded, dict) or not isinstance(disabled, list) or any(
+            not isinstance(name, str) for name in disabled):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin update state has an unsupported shape.",
+                        command, private_ids, hosts)
+    affected = sorted(set(recorded).intersection(disabled), key=lambda name: (name.casefold(), name))
+    if any(not isinstance(name, str) or not PLUGIN_NAME_PATTERN.fullmatch(name) for name in affected):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Affected plugin names could not be reported safely.",
+                        command, private_ids, hosts)
+    if not affected:
+        return _finding("plugins.disabled_by_update", profile_id, "pass", "info",
+                        "Plugin turned off by an update",
+                        "No plugins are both recorded as disabled by an update and currently disabled.",
+                        command, private_ids, hosts)
+    visible = affected[:MAX_PLUGIN_NAMES_EVIDENCE]
+    evidence = "Plugins turned off by an update and still disabled: {}.".format(", ".join(visible))
+    if len(affected) > len(visible):
+        evidence += " {} more omitted.".format(len(affected) - len(visible))
+    return _finding("plugins.disabled_by_update", profile_id, "warn", "low",
+                    "Plugin turned off by an update", evidence, command, private_ids, hosts)
 
 
 def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
@@ -1721,7 +2092,8 @@ def _job_reference_exists(raw, home: Path) -> Optional[bool]:
         return False
 
 
-def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
+def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts,
+                           include_model_evidence: bool = False):
     command = ("stat", "cron/jobs.json")
     jobs = _cron_jobs(home)
     if jobs is None:
@@ -1738,6 +2110,10 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
     state_counts = {name: 0 for name in ("scheduled", "paused", "running", "error", "completed", "other")}
     enabled_errors = 0
     delivery_errors = 0
+    queued_stale = 0
+    model_calling_jobs = 0
+    model_calling_runs_per_day = 0.0
+    resolved_model_schedules = 0
     stale = 0
     missing_references = 0
     paused = 0
@@ -1749,11 +2125,21 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         if state == "paused":
             paused += 1
         enabled = job.get("enabled") is True
-        if enabled and str(job.get("last_status") or "").casefold() == "error":
+        interval = _job_interval_seconds(job.get("schedule"))
+        if enabled and job.get("no_agent") is not True:
+            model_calling_jobs += 1
+            if interval:
+                model_calling_runs_per_day += 86400.0 / interval
+                resolved_model_schedules += 1
+        last_status = str(job.get("last_status") or "").casefold()
+        if enabled and last_status == "error":
             enabled_errors += 1
+        if last_status == "delivery_queued":
+            last_run = _parse_job_time(job.get("last_run_at"))
+            if last_run and (now - last_run).total_seconds() > 6 * 60 * 60:
+                queued_stale += 1
         if job.get("last_delivery_error"):
             delivery_errors += 1
-        interval = _job_interval_seconds(job.get("schedule"))
         next_run = _parse_job_time(job.get("next_run_at"))
         if enabled and interval and next_run and (now - next_run).total_seconds() > 2 * interval:
             stale += 1
@@ -1769,17 +2155,32 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         status, severity = "unknown", "info"
         extra = " Job scan capped at 1000."
     else:
-        issues = enabled_errors + delivery_errors + stale + missing_references
+        issues = enabled_errors + delivery_errors + queued_stale + stale + missing_references
         status, severity = ("warn", "low") if issues else ("pass", "info")
         extra = ""
+    title = "Scheduled job health"
+    if queued_stale:
+        title = "Scheduled message record still queued ({} jobs)".format(queued_stale)
     evidence = (
         "Jobs by state: scheduled={}, paused={}, running={}, error={}, completed={}, other={}; "
-        "enabled job errors: {}; delivery errors: {}; stale scheduled jobs: {}; "
+        "enabled job errors: {}; delivery errors: {}; queued delivery records: {}; stale scheduled jobs: {}; "
         "missing file references: {}; paused jobs: {}.{}"
     ).format(state_counts["scheduled"], state_counts["paused"], state_counts["running"],
              state_counts["error"], state_counts["completed"], state_counts["other"],
-             enabled_errors, delivery_errors, stale, missing_references, paused, extra)
-    return _finding("cron.job_health", profile_id, status, severity, "Cron job health", evidence,
+             enabled_errors, delivery_errors, queued_stale, stale, missing_references, paused, extra)
+    if include_model_evidence:
+        if len(jobs) > 1000:
+            model_jobs_value = "unavailable (scan capped)"
+            runs_per_day_value = "unavailable (scan capped)"
+        else:
+            model_jobs_value = str(model_calling_jobs)
+            if model_calling_jobs and not resolved_model_schedules:
+                runs_per_day_value = "unresolved"
+            else:
+                runs_per_day_value = "{:.2f}".format(model_calling_runs_per_day)
+        evidence += " model_calling_jobs: {}; model_calling_runs_per_day: {}.".format(
+            model_jobs_value, runs_per_day_value)
+    return _finding("cron.job_health", profile_id, status, severity, title, evidence,
                     command, private_ids, hosts)
 
 
@@ -2069,10 +2470,13 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
     executable = _find_hermes(args.hermes)
 
     version = None
-    if not args.no_hermes_exec and executable is not None and "hermes.executable" in selected:
+    version_output = None
+    if (not args.no_hermes_exec and executable is not None
+            and selected.intersection(("hermes.executable", "hermes.update_available"))):
         version_result = run_bounded(executable, ("--version",))
         if not version_result.timed_out and version_result.returncode == 0:
             version = _parse_version(version_result.output)
+            version_output = version_result.output
 
     inventory_requested = "profiles.inventory" in selected
     needs_profile_roster = inventory_requested and args.all_profiles
@@ -2116,6 +2520,26 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             status, severity, evidence = "unknown", "medium", "Hermes version could not be read or parsed."
         findings.append(_finding("hermes.executable", None, status, severity, "Hermes executable",
                                  evidence, ("--version",), private_ids, hosts))
+
+    if "hermes.update_available" in selected:
+        update_state = _update_state(version_output)
+        if args.no_hermes_exec:
+            status, severity = "unknown", "info"
+            evidence = "Update status not checked: --no-hermes-exec skipped Hermes CLI execution."
+        elif executable is None or version_output is None:
+            status, severity = "unknown", "info"
+            evidence = "Update status unavailable: Hermes version output could not be read."
+        elif update_state == "available":
+            status, severity = "warn", "low"
+            evidence = "Hermes reports an update is available."
+        elif update_state == "current":
+            status, severity = "pass", "info"
+            evidence = "Hermes reports it is up to date."
+        else:
+            status, severity = "unknown", "info"
+            evidence = "Hermes version output did not state update status."
+        findings.append(_finding("hermes.update_available", None, status, severity,
+                                 "Hermes update available", evidence, ("--version",), private_ids, hosts))
 
     if "hermes.capabilities" in selected:
         missing = [path for path, result in capability_results.items() if result[0] == "unsupported"]
@@ -2176,13 +2600,21 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
         if "state.db.presence" in selected:
             findings.append(_check_state_db(home, profile_id, private_ids, hosts))
         if "cron.job_health" in selected:
-            findings.append(_check_cron_job_health(home, profile_id, private_ids, hosts))
+            findings.append(_check_cron_job_health(
+                home, profile_id, private_ids, hosts,
+                include_model_evidence=args.json or args.verbose))
         if "mcp.servers" in selected:
             findings.append(_check_mcp_servers(home, profile_id, private_ids, hosts))
         if "auth.expiry" in selected:
             findings.append(_check_auth_expiry(home, profile_id, private_ids, hosts))
         if "state.db.wal" in selected:
             findings.append(_check_state_db_wal(home, profile_id, private_ids, hosts))
+        if "memory.provider_ready" in selected:
+            findings.append(_check_memory_provider_ready(home, profile_id, executable, private_ids, hosts))
+        if "memory.builtin_capacity" in selected:
+            findings.append(_check_memory_builtin_capacity(home, profile_id, private_ids, hosts))
+        if "plugins.disabled_by_update" in selected:
+            findings.append(_check_plugins_disabled_by_update(home, profile_id, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:
@@ -2275,6 +2707,10 @@ def _human_category(finding: Dict[str, object]) -> Optional[str]:
 
 def _human_name(finding: Dict[str, object]) -> str:
     identifier = str(finding.get("id", ""))
+    if identifier == "cron.job_health":
+        title = finding.get("title")
+        if isinstance(title, str) and title.startswith("Scheduled message record still queued ("):
+            return title
     if identifier == "logs.signature.provider_auth_401":
         return "Provider login rejected"
     if identifier.startswith("logs.signature."):
@@ -2285,6 +2721,10 @@ def _human_name(finding: Dict[str, object]) -> str:
 
 def _human_action(finding: Dict[str, object]) -> str:
     identifier = str(finding.get("id", ""))
+    title = finding.get("title")
+    if (identifier == "cron.job_health" and isinstance(title, str)
+            and title.startswith("Scheduled message record still queued (")):
+        return "The message may have arrived; check with hermes cron list"
     if identifier.startswith("logs.signature."):
         signature_id = identifier.rsplit(".", 1)[-1]
         action = finding.get("plain_action")
@@ -2436,11 +2876,13 @@ def _render_human(report: Dict[str, object]) -> str:
                 status = str(items[0].get("status", "unknown"))
                 name = _human_name(items[0])
                 if status == "unknown":
-                    name += " could not be confirmed"
+                    name = PLAIN_UNKNOWN_NAMES.get(identifier, name) + " could not be confirmed"
                 elif status == "unsupported":
                     name += " is unavailable"
                 suffix = _group_count_suffix(identifier, items)
                 action = _human_action(items[0])
+                if status == "unknown" and identifier in UNKNOWN_CHECK_ACTIONS:
+                    action = UNKNOWN_CHECK_ACTIONS[identifier]
                 lines.append(_truncate_words("- {}{} → {}".format(name, suffix, action)))
         if omitted_count:
             lines.append("- +{} more warnings (use --verbose)".format(omitted_count))
@@ -2476,7 +2918,7 @@ def _parser() -> argparse.ArgumentParser:
     selection.add_argument("--all-profiles", action="store_true", help="explicitly check the complete profile inventory")
     parser.add_argument("--native", action="store_true", help="opt in to native Hermes doctor commands")
     parser.add_argument("--no-hermes-exec", action="store_true",
-                        help="skip all Hermes CLI subprocesses; run filesystem-only checks")
+                        help="skip all Hermes CLI subprocesses (hermes --version may do its own daily update lookup and cache write); run strictly offline, filesystem-only checks")
     parser.add_argument("--json", action="store_true", help="emit schema-versioned JSON findings")
     parser.add_argument("--verbose", action="store_true", help="show the full per-check evidence table")
     parser.add_argument("--checks", metavar="ID,...", help="comma-separated check IDs")
