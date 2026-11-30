@@ -498,7 +498,7 @@ def collect_status(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
-    parser.add_argument("--offline", action="store_true", help="Do not query the official release API")
+    parser.add_argument("--offline", action="store_true", help="Do not query the official release API (hermes --version may still do its own daily update lookup)")
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON")
     return parser
 

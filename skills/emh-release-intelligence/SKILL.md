@@ -14,7 +14,7 @@ metadata:
 
 ## Overview
 
-Compare the installed Hermes version/source with official release evidence, or interpret an interrupted update. Start offline; a newer version is not automatically a needed update. The current runtime and installed source outrank generic guidance; official docs are authoritative current documentation. Keep update execution, state restoration and publishing as separately approved actions; see `references/domain-notes.md` for update stages and bounded community evidence.
+Compare the installed Hermes version/source with official release evidence, or interpret an interrupted update. Start offline (EMH makes no network call; `hermes --version` may do Hermes's own daily update lookup); a newer version is not automatically a needed update. The current runtime and installed source outrank generic guidance; official docs are authoritative current documentation. Keep update execution, state restoration and publishing as separately approved actions; see `references/domain-notes.md` for update stages and bounded community evidence.
 
 Use the shared [response presentation](../emh-triage/references/response-templates.md) for concise normal answers. Preserve the domain workflow, evidence labels, and safety/approval rules.
 
