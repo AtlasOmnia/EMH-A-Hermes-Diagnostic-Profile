@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ CHECK_IDS = (
     "cron.job_health",
     "mcp.servers",
     "memory.provider_ready",
+    "memory.builtin_capacity",
     "auth.expiry",
     "state.db.presence",
     "state.db.wal",
@@ -70,6 +72,7 @@ PLAIN_CHECK_NAMES = {
     "cron.job_health": "Scheduled job health",
     "mcp.servers": "MCP server commands",
     "memory.provider_ready": "Memory provider not installed",
+    "memory.builtin_capacity": "Built-in memory is full",
     "auth.expiry": "Provider login expiry",
     "state.db.presence": "State database file",
     "state.db.wal": "State database growth",
@@ -94,6 +97,7 @@ CHECK_ACTIONS = {
     "cron.job_health": "Inspect with hermes cron doctor.",
     "mcp.servers": "Review configured server commands; endpoints were not contacted.",
     "memory.provider_ready": "Install or reselect it: hermes memory setup.",
+    "memory.builtin_capacity": "Trim or consolidate old entries.",
     "auth.expiry": "Refresh expiring tokens; check with hermes auth list.",
     "state.db.presence": "Confirm the selected Hermes home and database path.",
     "state.db.wal": "Back up before considering database cleanup.",
@@ -1295,10 +1299,10 @@ def _scoped_yaml_anchors(lines, alias_wants):
     return anchors
 
 
-def _parse_config_drift_stdlib(text: str):
+def _parse_config_drift_stdlib(text: str, extra_paths=()):
     lines = _scoped_yaml_lines(text)
     wanted_by_root = {}
-    for path in CONFIG_DRIFT_PATHS.values():
+    for path in (*CONFIG_DRIFT_PATHS.values(), *extra_paths):
         wanted_by_root.setdefault(path[0], set()).add(path[1])
     result = {}
     alias_wants = _config_drift_alias_wants(lines, wanted_by_root)
@@ -1332,6 +1336,33 @@ def _load_config_for_drift(home: Path):
     except ImportError:
         try:
             parsed = _parse_config_drift_stdlib(text)
+        except (ValueError, TypeError, RecursionError):
+            return None
+    else:
+        try:
+            parsed = yaml.safe_load(text)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _load_config_for_checks(home: Path, extra_paths=()):
+    """Read only the bounded config document; never execute Hermes or plugin code."""
+    path = home / "config.yaml"
+    text = _read_config_text(home)
+    if text is None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        return None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            parsed = _parse_config_drift_stdlib(text, extra_paths=extra_paths)
         except (ValueError, TypeError, RecursionError):
             return None
     else:
@@ -1533,6 +1564,100 @@ def _check_memory_provider_ready(home: Path, profile_id: str, executable: Option
     return _finding("memory.provider_ready", profile_id, "warn", "low",
                     "Memory provider readiness", "Memory provider not installed.",
                     command, private_ids, hosts)
+
+
+MEMORY_CAPACITY_CONFIG_PATHS = (
+    ("memory", "memory_char_limit"),
+    ("memory", "user_char_limit"),
+)
+MEMORY_FILE_READ_LIMIT = 4 * 1024 * 1024
+
+
+def _memory_file_character_count(path: Path) -> Optional[Tuple[int, bool]]:
+    """Return a bounded decoded-character count and a missing flag, never the memory text."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 0, True
+    except OSError:
+        return None
+    if path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_size > MEMORY_FILE_READ_LIMIT:
+        return None
+    if not _is_readable_mode(info):
+        return None
+    descriptor = None
+    try:
+        descriptor = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MEMORY_FILE_READ_LIMIT:
+            return None
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = None
+            raw = handle.read(MEMORY_FILE_READ_LIMIT + 1)
+        if len(raw) > MEMORY_FILE_READ_LIMIT:
+            return None
+        return len(raw.decode("utf-8")), False
+    except (OSError, UnicodeError):
+        return None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _check_memory_builtin_capacity(home: Path, profile_id: str, private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml", "memories/MEMORY.md", "memories/USER.md")
+    config = _load_config_for_checks(home, extra_paths=MEMORY_CAPACITY_CONFIG_PATHS)
+    if config is None:
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Memory limits could not be read safely.",
+                        command, private_ids, hosts)
+    memory_config = config.get("memory", {})
+    if memory_config is None:
+        memory_config = {}
+    if not isinstance(memory_config, dict):
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Memory limits have an unsupported configuration shape.",
+                        command, private_ids, hosts)
+    limits = {}
+    for key, default in (("memory_char_limit", 2200), ("user_char_limit", 1375)):
+        value = memory_config.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                            "Built-in memory capacity", "Memory character limits are not valid positive integers.",
+                            command, private_ids, hosts)
+        limits[key] = value
+
+    memory_root = home / "memories"
+    try:
+        root_info = memory_root.lstat()
+    except FileNotFoundError:
+        root_info = None
+    except OSError:
+        root_info = False
+    if root_info is False or (root_info is not None and
+                              (memory_root.is_symlink() or not stat.S_ISDIR(root_info.st_mode))):
+        return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                        "Built-in memory capacity", "Built-in memory directory metadata could not be checked safely.",
+                        command, private_ids, hosts)
+
+    rows = []
+    for filename, label, limit_key in (("MEMORY.md", "agent memory", "memory_char_limit"),
+                                       ("USER.md", "user profile", "user_char_limit")):
+        count = (0, True) if root_info is None else _memory_file_character_count(memory_root / filename)
+        if count is None:
+            return _finding("memory.builtin_capacity", profile_id, "unknown", "info",
+                            "Built-in memory capacity", "Built-in memory file metadata or text could not be counted safely.",
+                            command, private_ids, hosts)
+        chars, missing = count
+        rows.append((label, chars, limits[limit_key], missing))
+    full_count = sum(chars >= limit for _label, chars, limit, _missing in rows)
+    evidence = "Built-in memory character counts: " + "; ".join(
+        "{}: {}{} of {} chars".format(label, "missing, " if missing else "", chars, limit)
+        for label, chars, limit, missing in rows
+    ) + "; at or over limit: {} file(s).".format(full_count)
+    return _finding("memory.builtin_capacity", profile_id,
+                    "warn" if full_count else "pass", "low" if full_count else "info",
+                    "Built-in memory capacity", evidence, command, private_ids, hosts)
 
 
 def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
@@ -2329,6 +2454,8 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             findings.append(_check_state_db_wal(home, profile_id, private_ids, hosts))
         if "memory.provider_ready" in selected:
             findings.append(_check_memory_provider_ready(home, profile_id, executable, private_ids, hosts))
+        if "memory.builtin_capacity" in selected:
+            findings.append(_check_memory_builtin_capacity(home, profile_id, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:

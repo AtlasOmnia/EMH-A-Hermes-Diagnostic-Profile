@@ -1465,6 +1465,65 @@ def test_memory_provider_ready_checks_presence_without_exposing_config_or_mutati
     assert before_bundled == after_bundled
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("under-limit", "pass"),
+        ("at-limit-unicode", "warn"),
+        ("over-limit", "warn"),
+        ("missing-files", "pass"),
+        ("invalid-limit", "unknown"),
+        ("non-file-memory", "unknown"),
+    ],
+)
+def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_or_writing(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    if scenario != "missing-files":
+        memory_config = {
+            "under-limit": "memory_char_limit: 64\n  user_char_limit: 64",
+            "at-limit-unicode": "memory_char_limit: 4\n  user_char_limit: 1",
+            "over-limit": "memory_char_limit: 4\n  user_char_limit: 4",
+            "invalid-limit": "memory_char_limit: invalid\n  user_char_limit: 4",
+            "non-file-memory": "memory_char_limit: 4\n  user_char_limit: 4",
+        }[scenario]
+        (home / "config.yaml").write_text("memory:\n  " + memory_config + "\n", encoding="utf-8")
+    memory_dir = home / "memories"
+    if scenario == "under-limit":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("PRIVATE_MEMORY_CANARY", encoding="utf-8")
+        (memory_dir / "USER.md").write_text("user", encoding="utf-8")
+    elif scenario == "at-limit-unicode":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("café", encoding="utf-8")
+        (memory_dir / "USER.md").write_text("é", encoding="utf-8")
+    elif scenario == "over-limit":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("ABCDE", encoding="utf-8")
+    elif scenario == "non-file-memory":
+        (memory_dir / "MEMORY.md").mkdir(parents=True)
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity", "--json")
+
+    after = factory.tree_fingerprint(home)
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.builtin_capacity")
+    assert finding["status"] == expected
+    assert finding["profile"] == "profile-1"
+    assert "PRIVATE_MEMORY_CANARY" not in finding["evidence"]
+    assert str(tmp_path) not in finding["evidence"]
+    assert before == after
+    if scenario == "at-limit-unicode":
+        assert "agent memory: 4 of 4 chars" in finding["evidence"]
+        assert "user profile: 1 of 1 chars" in finding["evidence"]
+        human = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity")
+        assert "Built-in memory is full (1 profile) → Trim or consolidate old entries." in human.stdout
+
+
 def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
