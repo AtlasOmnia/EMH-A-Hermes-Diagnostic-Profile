@@ -52,6 +52,30 @@ DOMAIN_REFERENCES = {
     "emh-rescue-media": "references/domain-notes.md",
     "emh-release-intelligence": "references/domain-notes.md",
 }
+COMMON_QUESTION_COUNTS = {
+    "emh-triage": 2,
+    "emh-release-intelligence": 3,
+    "emh-runtime": 16,
+    "emh-gateway": 10,
+    "emh-extensions": 7,
+}
+COMMON_QUESTION_CHECK_IDS = {
+    "none",
+    "hermes.executable",
+    "hermes.capabilities",
+    "profiles.inventory",
+    "profiles.config_drift",
+    "skills.links",
+    "gateway.external_volume_paths",
+    "cron.job_health",
+    "cron.store_readable",
+    "mcp.servers",
+    "auth.expiry",
+    "memory.provider_ready",
+    "memory.builtin_capacity",
+    "plugins.disabled_by_update",
+    "hermes.update_available",
+}
 
 
 def read_frontmatter(path: Path) -> tuple[dict, str]:
@@ -187,6 +211,43 @@ def test_all_skill_references_resolve_and_old_skill_roots_are_not_shipped():
     assert (SKILLS_ROOT / "emh-triage/scripts/emh_redact.py").is_file()
     assert (SKILLS_ROOT / "emh-rescue-media/scripts/breakglass_collect.py").is_file()
     assert (SKILLS_ROOT / "emh-release-intelligence/scripts/source_status.py").is_file()
+
+
+def test_common_questions_are_owned_routed_and_follow_the_compact_template():
+    for name, expected_count in COMMON_QUESTION_COUNTS.items():
+        faq_path = SKILLS_ROOT / name / "references/common-questions.md"
+        assert faq_path.is_file(), faq_path
+        text = faq_path.read_text(encoding="utf-8")
+        entries = re.split(r"(?m)^### ", text)[1:]
+        assert len(entries) == expected_count, (name, len(entries))
+
+        for entry in entries:
+            heading, *body = entry.splitlines()
+            assert heading.endswith("?"), (name, heading)
+            rendered = "\n".join(body)
+            answer = re.search(r"(?m)^Short answer: .+ \[(?:Observed|Reproduced|Confirmed in installed source|Officially documented|Known upstream fix|Hypothesis)\]$", rendered)
+            check = re.search(r"(?m)^Check: ([^|]+) \| .+ \| .+$", rendered)
+            next_step = re.search(r"(?m)^Next step: .+ Need your OK\? (?:Yes|No)$", rendered)
+            assert answer, (name, heading)
+            assert check, (name, heading)
+            assert check.group(1).strip() in COMMON_QUESTION_CHECK_IDS, (name, heading, check.group(1))
+            assert next_step, (name, heading)
+
+        skill = skill_body(name)
+        assert skill.count("references/common-questions.md") == 1, name
+
+    triage_tree = section(skill_body("emh-triage"), "Decision tree")
+    assert "If the complaint matches a common question, open the owning skill's references/common-questions.md first." in triage_tree
+
+    routing = (SKILLS_ROOT / "emh-triage/references/subsystem-map.md").read_text(encoding="utf-8").lower()
+    for keyword, owner in (
+        ("installer", "emh-triage"),
+        ("docker", "emh-release-intelligence"),
+        ("model", "emh-runtime"),
+        ("telegram", "emh-gateway"),
+        ("mcp", "emh-extensions"),
+    ):
+        assert keyword in routing and owner in routing
 
 
 def test_triage_treats_unknown_as_not_healthy_and_uses_native_fix_plans_only():

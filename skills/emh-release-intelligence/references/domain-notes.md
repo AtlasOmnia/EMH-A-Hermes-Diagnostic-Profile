@@ -2,7 +2,7 @@
 
 ## Installed-source comparison
 
-Start offline with `python3 skills/emh-release-intelligence/scripts/source_status.py --offline`. Separate the installed version, install method, source/commit state and current official release metadata. Fetch only the pinned official release metadata when the user agrees to network access; do not fetch an untagged source file. Upstream material must be labeled `upstream — not installed`. A newer release is not automatically a needed update, and a known fix is a `Known upstream fix` only when the evidence matches the installed version. Keep unsupported/missing results as unknown; do not guess.
+Start offline with `python3 skills/emh-release-intelligence/scripts/source_status.py --offline` (EMH skips the release API; the `hermes --version` call it makes may still do Hermes's own daily update lookup and cache refresh). Separate the installed version, install method, source/commit state and current official release metadata. Fetch only the pinned official release metadata when the user agrees to network access; do not fetch an untagged source file. Upstream material must be labeled `upstream — not installed`. A newer release is not automatically a needed update, and a known fix is a `Known upstream fix` only when the evidence matches the installed version. Keep unsupported/missing results as unknown; do not guess.
 
 ## Update failure and recovery
 

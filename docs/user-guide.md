@@ -1,6 +1,6 @@
 # EMH — A Simple Guide
 
-**EMH (Emergency Medical Hermes)** is a diagnostic assistant for when your Hermes Agent is misbehaving. Think of it as a doctor for your software: it checks what's actually wrong, explains its reasoning, and proposes the smallest safe fix — but it never touches anything without your permission.
+**EMH (Emergency Medical Hermes)** is a diagnostic assistant for when your Hermes Agent is misbehaving. Think of it as a doctor for your software: it checks what's actually wrong, explains its reasoning, and proposes the smallest safe fix — and it never changes your setup without your permission.
 
 ---
 
@@ -11,6 +11,8 @@
 3. Describe the problem in plain language. EMH begins with safe, read-only investigation and labels what it knows.
 
 EMH starts with safe, read-only investigation. Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it.
+
+One thing to know: the checker reads files only, but it runs `hermes --version` to learn your Hermes version. Hermes itself may use that to do its once-a-day update lookup online and refresh a small update cache in your Hermes home. EMH never changes your settings to stop this. For a strictly offline run that writes nothing, add `--no-hermes-exec`.
 
 ## What EMH does for you
 
@@ -61,7 +63,7 @@ Then just describe the problem like you'd describe symptoms:
 
 > "My Telegram gateway stopped sending messages after I updated."
 
-EMH will run read-only checks, give you a diagnosis with evidence labels, and propose a treatment. **Nothing is changed until you approve it.**
+EMH will run read-only checks, give you a diagnosis with evidence labels, and propose a treatment. **Nothing in your setup is changed until you approve it.**
 
 **First time?** Type `setup` to review the optional agent-based nightly review and weekly update-check. Each is billed per run and needs separate consent; the free no-agent watch is installed separately.
 

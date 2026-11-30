@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Collect bounded, read-only Hermes vitals without exposing private data."""
+"""Collect bounded, read-only Hermes vitals without exposing private data.
+
+EMH reads only; the runtime probe runs `hermes --version`, which may do Hermes's
+own daily update lookup and refresh its update cache. Skip the runtime subsystem
+for a strictly offline, no-write run.
+"""
 
 from __future__ import annotations
 
@@ -298,7 +303,7 @@ def collect_vitals(
     timeout: float = DEFAULT_TIMEOUT,
     runner: Runner = subprocess.run,
 ) -> dict[str, object]:
-    """Run only the fixed read-only probes selected by the caller."""
+    """Run only the fixed probes selected by the caller (runtime runs `hermes --version`; see module note)."""
 
     selected = _normalise_subsystems(subsystems)
     unknown = [name for name in selected if name not in COMMANDS]

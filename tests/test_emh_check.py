@@ -17,6 +17,11 @@ FACTORY = ROOT / "tests/fixtures/homes/factory.py"
 PROFILE_LISTING_FIXTURE = ROOT / "tests/fixtures/profile-listing-short-rows.txt"
 
 
+
+def _arrows(text):
+    """Legacy Windows consoles render the compact arrow as ASCII '->'."""
+    return text.replace(" -> ", " → ")
+
 def load_factory():
     import importlib.util
     spec = importlib.util.spec_from_file_location("emh_home_factory", FACTORY)
@@ -202,7 +207,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.4.2"
+    assert report["emh_version"] == "0.5.0"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
@@ -214,6 +219,82 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     ids = {finding["id"] for finding in report["findings"]}
     assert {"hermes.executable", "hermes.capabilities", "profiles.inventory", "skills.links",
             "cron.store_readable", "state.db.presence"}.issubset(ids)
+
+
+@pytest.mark.parametrize(
+    ("version_output", "expected_status"),
+    [
+        ("Hermes Agent v0.23.5" + chr(10) + "Up to date" + chr(10), "pass"),
+        ("Hermes Agent v0.23.5" + chr(10), "unknown"),
+    ],
+)
+def test_hermes_update_status_uses_only_supported_version_phrases(tmp_path, version_output, expected_status):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",), version_output=version_output)
+
+    result = run_check(tmp_path, home, executable, "--checks", "hermes.update_available", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "hermes.update_available")
+    assert finding["status"] == expected_status
+
+
+def test_hermes_update_available_reuses_one_version_probe_and_shows_backup_advice(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    calls = tmp_path / "calls.log"
+    output = (
+        "Hermes Agent v0.23.5" + chr(10)
+        + "Install directory: /opt/hermes" + chr(10)
+        + "Install method: git" + chr(10)
+        + "Update available: v0.23.6 — run hermes update" + chr(10)
+    )
+    executable = factory.write_fake_hermes(
+        tmp_path / "bin", names=("default",), version_output=output, all_calls_path=calls)
+
+    result = run_check(tmp_path, home, executable, "--checks",
+                       "hermes.executable,hermes.update_available", "--json")
+
+    assert result.returncode == 0, result.stderr
+    findings = {item["id"]: item for item in json.loads(result.stdout)["findings"]}
+    assert findings["hermes.executable"]["status"] == "pass"
+    assert findings["hermes.update_available"]["status"] == "warn"
+    assert findings["hermes.update_available"]["severity"] == "low"
+    assert findings["hermes.update_available"]["title"] == "Hermes update available"
+    assert calls.read_text(encoding="utf-8").splitlines() == ["--version"]
+
+    compact = run_check(tmp_path, home, executable, "--checks", "hermes.update_available")
+    assert compact.returncode == 0, compact.stderr
+    assert "Hermes update available → Back up first, then update: hermes update --backup" in _arrows(compact.stdout)
+
+
+def test_hermes_update_status_is_unknown_when_execution_is_skipped_or_fails(tmp_path):
+    factory = load_factory()
+    output = "Hermes Agent v0.23.5" + chr(10) + "Update available: v0.23.6" + chr(10)
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    calls = tmp_path / "skipped.log"
+    skipped = factory.write_fake_hermes(
+        tmp_path / "bin-skipped", names=("default",), version_output=output, all_calls_path=calls)
+
+    skipped_result = run_check(tmp_path / "skip", home, skipped,
+                               "--no-hermes-exec", "--checks", "hermes.update_available", "--json")
+
+    assert skipped_result.returncode == 0, skipped_result.stderr
+    skipped_finding = next(item for item in json.loads(skipped_result.stdout)["findings"]
+                            if item["id"] == "hermes.update_available")
+    assert skipped_finding["status"] == "unknown"
+    assert not calls.exists()
+
+    failed = factory.write_fake_hermes(
+        tmp_path / "bin-failed", names=("default",), version_output=output, version_exit_code=7)
+    failed_result = run_check(tmp_path / "fail", home, failed,
+                              "--checks", "hermes.update_available", "--json")
+    assert failed_result.returncode == 0, failed_result.stderr
+    failed_finding = next(item for item in json.loads(failed_result.stdout)["findings"]
+                          if item["id"] == "hermes.update_available")
+    assert failed_finding["status"] == "unknown"
 
 
 def test_check_runs_log_signatures_for_targeted_profiles_and_merges_summary(tmp_path):
@@ -875,6 +956,80 @@ def test_cron_job_health_reports_issues_without_job_names_or_prompts(tmp_path):
     assert "private delivery detail" not in result.stdout
 
 
+def test_cron_job_health_warns_for_an_old_queued_record_without_opening_delivery_ledger(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    now = datetime.now(timezone.utc)
+    old_run = (now - timedelta(hours=6, minutes=1)).isoformat()
+    recent_run = (now - timedelta(hours=5, minutes=59)).isoformat()
+    payload = {"jobs": {
+        "queued-old": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued",
+                       "last_run_at": old_run},
+        "queued-recent": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued",
+                           "last_run_at": recent_run},
+        "finished-old": {"enabled": True, "state": "scheduled", "last_status": "delivered",
+                          "last_run_at": old_run},
+        "queued-no-time": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued"},
+    }}
+    (home / "cron" / "jobs.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "warn"
+    assert finding["severity"] == "low"
+    assert finding["title"] == "Scheduled message record still queued (1 jobs)"
+    assert "queued delivery records: 1" in finding["evidence"]
+    assert not (home / "cron" / "deliveries.db").exists()
+
+    compact = run_check(tmp_path, home, executable, "--checks", "cron.job_health")
+    assert compact.returncode == 0, compact.stderr
+    assert "- Scheduled message record still queued (1 jobs)" in compact.stdout
+    assert "→ The message may have arrived; check with hermes cron list" in _arrows(compact.stdout)
+    assert "queued delivery records" not in compact.stdout
+
+
+def test_cron_job_model_call_evidence_does_not_change_status_or_enter_compact_output(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    payload = {"jobs": {
+        "hourly-agent": {"enabled": True, "schedule": {"kind": "interval", "minutes": 60}},
+        "unknown-agent": {"enabled": True, "no_agent": False, "schedule": {"kind": "unsupported"}},
+        "local-job": {"enabled": True, "no_agent": True, "schedule": {"kind": "interval", "minutes": 15}},
+        "disabled-agent": {"enabled": False, "schedule": {"kind": "interval", "minutes": 5}},
+    }}
+    jobs_path = home / "cron" / "jobs.json"
+    jobs_path.write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    clean = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert clean.returncode == 0, clean.stderr
+    clean_finding = next(item for item in json.loads(clean.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert clean_finding["status"] == "pass"
+    assert "model_calling_jobs: 2" in clean_finding["evidence"]
+    assert "model_calling_runs_per_day: 24.00" in clean_finding["evidence"]
+
+    payload["jobs"]["hourly-agent"]["last_delivery_error"] = "synthetic send failure"
+    jobs_path.write_text(json.dumps(payload), encoding="utf-8")
+    warned = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+    assert warned.returncode == 0, warned.stderr
+    warned_finding = next(item for item in json.loads(warned.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert warned_finding["status"] == "warn"
+    assert "model_calling_jobs: 2" in warned_finding["evidence"]
+    assert "model_calling_runs_per_day: 24.00" in warned_finding["evidence"]
+
+    compact = run_check(tmp_path, home, executable, "--checks", "cron.job_health")
+    verbose = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--verbose")
+    assert compact.returncode == verbose.returncode == 0
+    assert "Scheduled job health" in compact.stdout
+    for label in ("model_calling_jobs", "model_calling_runs_per_day"):
+        assert label not in compact.stdout
+        assert label in verbose.stdout
+
+
 def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
@@ -1312,7 +1467,7 @@ def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
         ("logs.scan", "Hermes log scan"),
     ))
     report = {
-        "emh_version": "0.4.2", "targets": profiles, "mode": {"native": False},
+        "emh_version": "0.5.0", "targets": profiles, "mode": {"native": False},
         "findings": findings,
         "summary": {"counts": {"pass": 172, "warn": 8, "fail": 1, "unsupported": 0, "unknown": 2}},
     }
@@ -1331,7 +1486,7 @@ def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
                for line in lines) == 1
 
     healthy = {
-        "emh_version": "0.4.2", "targets": profiles[:1], "mode": {"native": False},
+        "emh_version": "0.5.0", "targets": profiles[:1], "mode": {"native": False},
         "findings": [],
         "summary": {"counts": {"pass": 4, "warn": 0, "fail": 0, "unsupported": 0, "unknown": 0}},
     }
@@ -1370,7 +1525,7 @@ def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
         "plain_action": "Review this warning.",
     } for index in range(8))
     report = {
-        "emh_version": "0.4.2", "targets": ["profile-1"], "mode": {"native": False},
+        "emh_version": "0.5.0", "targets": ["profile-1"], "mode": {"native": False},
         "findings": findings,
         "summary": {"counts": {"pass": 172, "warn": 8, "fail": 2, "unsupported": 0, "unknown": 2}},
     }
@@ -1389,6 +1544,210 @@ def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
     assert lines[-1] == "Details: run again with --verbose | Machine output: --json"
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("builtin", "pass"),
+        ("bundled", "pass"),
+        ("empty-bundled", "warn"),
+        ("home-plugin", "pass"),
+        ("unresolved-install", "unknown"),
+        ("entry-point", "unknown"),
+        ("invalid-provider-shape", "unknown"),
+        ("unreadable-config", "unknown"),
+    ],
+)
+def test_memory_provider_ready_checks_presence_without_exposing_config_or_mutating_trees(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    bundled = tmp_path / "hermes-install" / "plugins"
+    bundled.mkdir(parents=True)
+    provider = {
+        "builtin": "",
+        "bundled": "retaindb",
+        "empty-bundled": "honcho",
+        "home-plugin": "local-memory",
+        "unresolved-install": "not-installed",
+        "entry-point": "vendor:MemoryProvider",
+        "invalid-provider-shape": "secret-provider",
+        "unreadable-config": "secret-provider",
+    }[scenario]
+    if scenario == "unreadable-config":
+        (home / "config.yaml").write_text(
+            "memory: [PRIVATE_CONFIG_CANARY\n", encoding="utf-8")
+    elif scenario == "invalid-provider-shape":
+        (home / "config.yaml").write_text("memory: []\n", encoding="utf-8")
+    else:
+        (home / "config.yaml").write_text(
+            "memory:\n  provider: {!r}\n".format(provider), encoding="utf-8")
+    if scenario in ("bundled", "empty-bundled"):
+        provider_dir = bundled / "memory" / provider
+        provider_dir.mkdir(parents=True)
+        if scenario == "bundled":
+            (provider_dir / "__init__.py").write_text("PRIVATE_PLUGIN_CANARY\n", encoding="utf-8")
+    if scenario == "home-plugin":
+        plugin_dir = home / "plugins" / provider
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "plugin.yaml").write_text("PRIVATE_PLUGIN_CANARY\n", encoding="utf-8")
+    extra_env = {"HERMES_BUNDLED_PLUGINS": str(bundled) if scenario in
+                 ("bundled", "empty-bundled") else ""}
+    before_home = factory.tree_fingerprint(home)
+    before_bundled = factory.tree_fingerprint(bundled)
+
+    result = run_check(
+        tmp_path, home, executable, "--checks", "memory.provider_ready", "--json",
+        extra_env=extra_env,
+    )
+    human = None
+    if scenario == "empty-bundled":
+        human = run_check(
+            tmp_path, home, executable, "--checks", "memory.provider_ready",
+            extra_env=extra_env,
+        )
+
+    after_home = factory.tree_fingerprint(home)
+    after_bundled = factory.tree_fingerprint(bundled)
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.provider_ready")
+    assert finding["status"] == expected
+    assert finding["profile"] == "profile-1"
+    assert "PRIVATE_CONFIG_CANARY" not in finding["evidence"]
+    assert "PRIVATE_PLUGIN_CANARY" not in finding["evidence"]
+    assert str(tmp_path) not in finding["evidence"]
+    if human is not None:
+        assert human.returncode == 0, human.stderr
+        assert "Memory provider not installed (1 profile) → Install or reselect it: hermes memory setup." in _arrows(human.stdout)
+    assert before_home == after_home
+    assert before_bundled == after_bundled
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("under-limit", "pass"),
+        ("at-limit-unicode", "warn"),
+        ("over-limit", "warn"),
+        ("missing-files", "pass"),
+        ("invalid-limit", "unknown"),
+        ("non-file-memory", "unknown"),
+    ],
+)
+def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_or_writing(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    if scenario != "missing-files":
+        memory_config = {
+            "under-limit": "memory_char_limit: 64\n  user_char_limit: 64",
+            "at-limit-unicode": "memory_char_limit: 4\n  user_char_limit: 1",
+            "over-limit": "memory_char_limit: 4\n  user_char_limit: 4",
+            "invalid-limit": "memory_char_limit: invalid\n  user_char_limit: 4",
+            "non-file-memory": "memory_char_limit: 4\n  user_char_limit: 4",
+        }[scenario]
+        (home / "config.yaml").write_text("memory:\n  " + memory_config + "\n", encoding="utf-8")
+    memory_dir = home / "memories"
+    if scenario == "under-limit":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("ENTRY_BODY_CANARY_7Q", encoding="utf-8")
+        (memory_dir / "USER.md").write_text("user", encoding="utf-8")
+    elif scenario == "at-limit-unicode":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("café", encoding="utf-8")
+        (memory_dir / "USER.md").write_text("é", encoding="utf-8")
+    elif scenario == "over-limit":
+        memory_dir.mkdir()
+        (memory_dir / "MEMORY.md").write_text("ABCDE", encoding="utf-8")
+    elif scenario == "non-file-memory":
+        (memory_dir / "MEMORY.md").mkdir(parents=True)
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity", "--json")
+
+    after = factory.tree_fingerprint(home)
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.builtin_capacity")
+    assert finding["status"] == expected
+    assert finding["profile"] == "profile-1"
+    assert "ENTRY_BODY_CANARY_7Q" not in finding["evidence"]
+    assert str(tmp_path) not in finding["evidence"]
+    assert before == after
+    if scenario == "at-limit-unicode":
+        assert "agent memory: 4 of 4 chars" in finding["evidence"]
+        assert "user profile: 1 of 1 chars" in finding["evidence"]
+        human = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity")
+        assert "Built-in memory is full (1 profile) → Trim or consolidate old entries." in _arrows(human.stdout)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [("intersection", "warn"), ("record-only", "pass"), ("not-recorded", "pass"),
+     ("invalid-shape", "unknown"), ("unreadable-config", "unknown")],
+)
+def test_plugins_disabled_by_update_uses_disabled_intersection_without_exposing_config_or_writing(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+    default_config = {
+        "intersection": (
+            "plugins:\n  disabled_by_update:\n    public-addon:\n      reason: PRIVATE_REASON_CANARY\n"
+            "  disabled: [public-addon]\n"),
+        "record-only": "plugins:\n  disabled_by_update: {public-addon: {enabled: true}}\n  disabled: []\n",
+        "not-recorded": "plugins:\n  disabled_by_update: {}\n  disabled: [public-addon]\n",
+        "unreadable-config": "plugins: [PRIVATE_CONFIG_CANARY\n",
+    }.get(scenario, "plugins: []\n")
+    (home / "config.yaml").write_text(default_config, encoding="utf-8")
+    profile_home = home / "profiles" / "northstar"
+    profile_home_config = profile_home / "config.yaml"
+    profile_home_config.write_text(
+        "plugins:\n  disabled_by_update: {another-addon: {enabled: true}}\n  disabled: []\n",
+        encoding="utf-8",
+    )
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(
+        tmp_path, home, executable, "--all-profiles", "--checks", "plugins.disabled_by_update", "--json",
+    )
+
+    after = factory.tree_fingerprint(home)
+    assert result.returncode == 0, result.stderr
+    findings = json.loads(result.stdout)["findings"]
+    assert [item["status"] for item in findings] == [expected, "pass"]
+    assert [item["profile"] for item in findings] == ["profile-1", "profile-2"]
+    assert "northstar" not in result.stdout
+    assert "PRIVATE_REASON_CANARY" not in result.stdout
+    assert "PRIVATE_CONFIG_CANARY" not in result.stdout
+    assert str(tmp_path) not in " ".join(item["evidence"] for item in findings)
+    assert before == after
+    if scenario == "intersection":
+        assert "public-addon" in findings[0]["evidence"]
+        human = run_check(
+            tmp_path, home, executable, "--all-profiles", "--checks", "plugins.disabled_by_update",
+        )
+        assert "Plugin turned off by an update (1 profile) → Re-enable with hermes plugins enable <name>." in _arrows(human.stdout)
+
+
+def test_new_memory_and_plugin_unknown_findings_fit_default_output_budget(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    (home / "config.yaml").write_text("memory: [PRIVATE_CONFIG_CANARY\n", encoding="utf-8")
+
+    result = run_check(
+        tmp_path, home, executable, "--checks",
+        "memory.provider_ready,memory.builtin_capacity,plugins.disabled_by_update",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) <= 15
+    assert "PRIVATE_CONFIG_CANARY" not in result.stdout
+
+
 def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
@@ -1403,3 +1762,43 @@ def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     assert set(report) == {"schema_version", "emh_version", "hermes", "targets", "mode", "findings", "summary"}
     assert verbose_result.stdout == load_check()._render_table(report) + "\n"
     assert "PROFILE     CHECK                     STATUS       EVIDENCE" in verbose_result.stdout
+
+
+def test_memory_provider_ready_accepts_symlinked_plugin_folder_with_entry_point(tmp_path):
+    # Hermes loads plugin folders that are symlinks (e.g. a provider linked from its own venv).
+    if os.name == "nt":
+        pytest.skip("symlink creation needs privileges on Windows")
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    target = tmp_path / "venv-site" / "provider_pkg"
+    target.mkdir(parents=True)
+    (target / "__init__.py").write_text("ENTRY_BODY_CANARY_9Z\n", encoding="utf-8")
+    (home / "plugins").mkdir(exist_ok=True)
+    (home / "plugins" / "linked-memory").symlink_to(target, target_is_directory=True)
+    (home / "config.yaml").write_text("memory:\n  provider: 'linked-memory'\n", encoding="utf-8")
+    before = factory.tree_fingerprint(target)
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.provider_ready", "--json",
+                       extra_env={"HERMES_BUNDLED_PLUGINS": ""})
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.provider_ready")
+    assert finding["status"] == "pass"
+    assert "ENTRY_BODY_CANARY_9Z" not in result.stdout
+    assert factory.tree_fingerprint(target) == before
+
+
+def test_unknown_memory_provider_uses_neutral_wording_in_compact_output(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    (home / "config.yaml").write_text("memory:\n  provider: 'vendor:MemoryProvider'\n", encoding="utf-8")
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.provider_ready",
+                       extra_env={"HERMES_BUNDLED_PLUGINS": ""})
+
+    assert "Memory provider could not be confirmed" in result.stdout
+    assert "not installed could not be confirmed" not in result.stdout
+    assert "hermes memory status" in result.stdout

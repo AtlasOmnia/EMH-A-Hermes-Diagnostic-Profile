@@ -10,7 +10,7 @@ EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or a
 
 For a plain-language introduction, see the [user guide](docs/user-guide.md).
 
-Distribution version: `0.4.2`.
+Distribution version: `0.5.0`.
 
 ## What EMH does
 
@@ -18,6 +18,12 @@ Distribution version: `0.4.2`.
 - **Watches** — The optional no-agent nightly watch compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings without a model call.
 - **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
 - **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
+
+## What's new in 0.5
+
+- Ask EMH everyday questions: it now answers the most common Hermes setup, memory, provider, chat-app, schedule, plugin, and MCP questions in plain English before starting a full diagnosis.
+- New checks: memory provider installed, built-in memory full, plugins turned off by an update, Hermes update available, and scheduled messages stuck in the queue.
+- `emh_check.py` reads files only, but it runs `hermes --version`, which may do Hermes's own daily update lookup. Add `--no-hermes-exec` for a strictly offline run.
 
 ## What's new in 0.4
 
@@ -103,7 +109,7 @@ This no-agent job makes no model call. It compares findings with the previous sn
 
 ## Safety and scope
 
-Investigation is read-only first. The default checker is offline; its Hermes version/help probes may update Hermes's own install lock. Add `--no-hermes-exec` to skip all Hermes subprocesses. The separate `--native` option may make network calls and a transient write, so it requires its own approval.
+Investigation is read-only first. The checker itself reads files only, but it runs `hermes --version`, which may do Hermes's own daily update lookup and refresh its update cache; Hermes's help probes may also update its install lock. For a strictly offline, no-write run, add `--no-hermes-exec` to skip all Hermes subprocesses. The separate `--native` option may make network calls and a transient write, so it requires its own approval.
 
 Before changing configuration, installing anything, contacting an external service, or sending data, it shows the exact action and asks for explicit consent. Nothing changes until you approve it. EMH does not automatically update or restart Hermes, change providers, models, credentials, or live configuration, delete memories or sessions, repair databases, prune data, remove plugins, run destructive Git commands, upload debug data, send telemetry, publish issues, or install cron jobs, MCP servers, or plugins. Issue, push, PR, and merge remain separate approvals. Approved destructive or difficult-to-reverse work requires a backup first. Never provide raw secrets; redact keys, tokens, passwords, cookies, private URLs, phone numbers, and comparable identifiers.
 

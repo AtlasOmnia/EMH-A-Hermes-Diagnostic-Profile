@@ -83,6 +83,7 @@ Represent any mutation exclusively through a `fix_plan` with `requires_approval:
 - A changed result after an update is correlation, not causation, until the failing stage and version boundary are evidenced.
 
 See [runtime domain notes](references/domain-notes.md) and [shared response presentation](../emh-triage/references/response-templates.md). Preserve the domain workflow, evidence labels, and safety/approval rules while keeping the answer concise.
+See [common questions](references/common-questions.md) for short, version-qualified answers and safe next evidence.
 
 ## Verification checklist
 

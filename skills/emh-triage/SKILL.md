@@ -41,7 +41,7 @@ Evidence labels are exact: Observed; Reproduced; Confirmed in installed source; 
 
 ### Cross-profile checks and log signatures
 
-When the operator explicitly requests all profiles, run `python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json`. This adds checks for profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. The default check is offline and read-only; its Hermes version/help probes may update Hermes's own install lock. Use `--no-hermes-exec` to skip those subprocesses, and report skipped or inconclusive results as `unknown`, never as healthy.
+When the operator explicitly requests all profiles, run `python3 skills/emh-triage/scripts/emh_check.py --all-profiles --json`. This adds checks for profile configuration drift, skill links, gateway paths on external or macOS privacy-protected folders (TCC-protected locations), cron job health, MCP command resolution, authentication-expiry metadata, and state database WAL size. The checker itself reads files only, but it runs `hermes --version`, which may perform Hermes's own daily update lookup (network) and refresh its update cache under the Hermes home; its help probes may also update Hermes's install lock. Use `--no-hermes-exec` to skip those subprocesses, and report skipped or inconclusive results as `unknown`, never as healthy.
 
 For log signatures, run `python3 skills/emh-triage/scripts/emh_logscan.py --all-profiles --json`. It scans bounded log tails offline and returns redacted findings, not raw log lines. `unsupported` and `unknown` mean the result could not be confirmed. Make changes only through a finding's existing `fix_plan`, with explicit approval; do not invent a repair.
 
@@ -59,6 +59,7 @@ This runs the script directly without a model call. In this scheduled form, it u
 
 ## Decision tree
 
+- If the complaint matches a common question, open the owning skill's references/common-questions.md first.
 - If all requested checks are supported and pass, say only that those checks passed; do not imply the whole profile or fleet is healthy.
 - If `warn` or `fail` appears, identify the owner: native doctor, native sibling command, EMH cross-profile/evidence interpretation, or a domain-specific edge.
 - If `unsupported` or `unknown` appears, name the exact gap and either select a supported check or stop for missing scope; never convert it into pass.

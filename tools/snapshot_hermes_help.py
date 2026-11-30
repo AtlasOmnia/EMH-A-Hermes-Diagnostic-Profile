@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -186,10 +186,12 @@ def _selected_command(words: Sequence[str], children: Dict[str, Sequence[str]]) 
     return " ".join(path) if path else None
 
 
-def collect_contract(root: Path) -> Dict[str, List[str]]:
+def collect_contract(root: Path) -> Dict[str, Any]:
     sources = [root / "SOUL.md", root / "README.md"]
     sources.extend(sorted((root / "skills").glob("**/SKILL.md")))
+    sources.extend(sorted((root / "skills").glob("**/references/common-questions.md")))
     raw_invocations = []
+    invocations = []
     flags = set()
     for source in sources:
         if not source.is_file():
@@ -199,18 +201,22 @@ def collect_contract(root: Path) -> Dict[str, List[str]]:
             for words, invocation_flags in _invocations(span):
                 if words or invocation_flags:
                     raw_invocations.append(words)
+                    invocations.append({"words": words, "flags": sorted(invocation_flags)})
                     flags.update(invocation_flags)
 
     # Resolve nested command boundaries against the snapshot's parent/child map.
-    return {"commands": raw_invocations, "flags": sorted(flags)}
+    return {"commands": raw_invocations, "flags": sorted(flags), "invocations": invocations}
 
 
-def assert_contract(references: Dict[str, Sequence[Sequence[str]]], snapshot: Dict[str, object]) -> None:
+def assert_contract(references: Dict[str, Any], snapshot: Dict[str, object]) -> None:
     children = snapshot.get("children", {})
     if not isinstance(children, dict):
         raise AssertionError("snapshot is missing a command tree")
     command_paths = set(snapshot.get("command_paths", []))
     available_flags = set(snapshot.get("flags", []))
+    flags_by_command = snapshot.get("flags_by_command")
+    if not isinstance(flags_by_command, dict):
+        raise AssertionError("snapshot is missing per-command flag mappings")
     referenced_paths = set()
     for words in references.get("commands", []):
         command = _selected_command(words, children)
@@ -218,11 +224,31 @@ def assert_contract(references: Dict[str, Sequence[Sequence[str]]], snapshot: Di
             referenced_paths.add(command)
     missing_commands = sorted(referenced_paths - command_paths)
     missing_flags = sorted(set(references.get("flags", [])) - available_flags)
+    missing_command_flags = []
+    for invocation in references.get("invocations", []):
+        words = invocation.get("words", [])
+        command = _selected_command(words, children)
+        command_chain = [""]
+        if command:
+            parts = command.split()
+            command_chain.extend(" ".join(parts[:index]) for index in range(1, len(parts) + 1))
+        command_flags = set()
+        for path in command_chain:
+            command_flags.update(flags_by_command.get(path, []))
+        invalid = sorted(set(invocation.get("flags", [])) - command_flags)
+        if invalid:
+            missing_command_flags.append(
+                (command or "hermes root", ", ".join(invalid))
+            )
     missing = []
     if missing_commands:
         missing.append("command paths: " + ", ".join(missing_commands))
     if missing_flags:
         missing.append("flags: " + ", ".join(missing_flags))
+    if missing_command_flags:
+        missing.append("flags for command: " + "; ".join(
+            command + " -> " + flags for command, flags in missing_command_flags
+        ))
     if missing:
         raise AssertionError("Hermes CLI contract mismatch — " + "; ".join(missing))
 
@@ -241,6 +267,7 @@ def create_snapshot(executable: Path, root: Path) -> Dict[str, object]:
     root_commands, root_flags = _help_parts(root_help)
     children: Dict[str, Set[str]] = {"": root_commands}
     flags = set(root_flags)
+    flags_by_command: Dict[str, Set[str]] = {"": set(root_flags)}
     help_cache: Dict[Tuple[str, ...], str] = {(): root_help}
     references = collect_contract(root)
     probe_paths = set()
@@ -260,6 +287,7 @@ def create_snapshot(executable: Path, root: Path) -> Dict[str, object]:
                 help_cache[key] = text
                 commands, found_flags = _help_parts(text)
                 children[" ".join(key)] = commands
+                flags_by_command[" ".join(key)] = set(found_flags)
                 flags.update(found_flags)
             parent = " ".join(path)
 
@@ -278,6 +306,9 @@ def create_snapshot(executable: Path, root: Path) -> Dict[str, object]:
         "command_paths": sorted(command_paths),
         "children": {parent: sorted(values) for parent, values in sorted(children.items())},
         "flags": sorted(flags),
+        "flags_by_command": {
+            command: sorted(values) for command, values in sorted(flags_by_command.items())
+        },
     }
     return snapshot
 
