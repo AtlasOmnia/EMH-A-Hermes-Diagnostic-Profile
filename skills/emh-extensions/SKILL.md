@@ -81,6 +81,7 @@ Every mutation must be solely expressed in a `fix_plan` with `requires_approval:
 - Do not use `hermes dump` or raw logs as an escalation artifact without local review and redaction.
 
 See [extension domain notes](references/domain-notes.md) and [shared response presentation](../emh-triage/references/response-templates.md). Preserve the domain workflow, evidence labels, and safety/approval rules.
+See [common questions](references/common-questions.md) for profile, plugin, skill, and MCP inventory triage.
 
 ## Verification checklist
 
