@@ -428,7 +428,7 @@ def test_nightly_reports_new_worsened_and_resolved_status_transitions_only():
 
 
 
-def test_nightly_preserves_static_check_title_for_common_word_profile():
+def test_nightly_uses_plain_check_names_without_private_evidence():
     nightly = load_nightly()
     finding = {
         "id": "cron.job_health",
@@ -438,10 +438,76 @@ def test_nightly_preserves_static_check_title_for_common_word_profile():
         "evidence": "auth.json present",
     }
 
-    rendered = nightly._render_item("WORSENED", finding, [("health", "[REDACTED_PROFILE]")], ())
+    rendered = nightly._render_item("WORSENED", finding, [], ())
 
-    assert "Cron job health" in rendered
-    assert "auth.json present" in rendered
+    assert "Scheduled job health" in rendered
+    assert "[FAIL]" in rendered
+    assert "cron.job_health" not in rendered
+    assert "auth.json present" not in rendered
+    assert "{" not in rendered and "}" not in rendered
+
+
+def test_nightly_digest_is_bounded_plain_and_keeps_unknown_unhealthy_and_voice():
+    nightly = load_nightly()
+    failed = {
+        "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+        "severity": "high", "title": "Provider authentication rejected",
+        "evidence": '{"count":1,"samples":["NIGHTLY_RAW_SAMPLE"]}',
+    }
+    warning_a = {
+        "id": "auth.expiry", "profile": "profile-1", "status": "warn",
+        "severity": "medium", "title": "Auth expiry", "evidence": "private provider detail",
+    }
+    warning_b = {**warning_a, "profile": "profile-2"}
+    unknown = {
+        "id": "logs.scan", "profile": None, "status": "unknown", "severity": "medium",
+        "title": "Hermes log scan", "evidence": '{"skipped_files":77}',
+    }
+    resolved = {
+        "id": "cron.job_health", "profile": "profile-3", "status": "pass",
+        "severity": "info", "title": "Cron job health", "evidence": "resolved detail",
+    }
+
+    rendered = nightly._digest([failed, warning_a, warning_b], [unknown], [resolved])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "[FAIL] Provider login rejected" in rendered
+    assert "[WARN] Provider login expiry (2 profiles)" in rendered
+    assert "Log scan coverage could not be confirmed" in rendered
+    assert "not confirmed healthy" in rendered
+    assert "[OK] Scheduled job health (1 profile) — resolved" in rendered
+    assert "Let's stabilize this first." in lines or "Priority one: this needs attention." in lines
+    assert rendered.count("Let's stabilize this first.") + rendered.count(
+        "Priority one: this needs attention."
+    ) == 1
+    assert "NIGHTLY_RAW_SAMPLE" not in rendered
+    assert "private provider detail" not in rendered
+    assert "{" not in rendered and "}" not in rendered
+    assert "logs.signature." not in rendered
+    assert "cron.job_health" not in rendered
+    assert "profiles." not in rendered
+    assert not any("Log scan coverage is healthy" in line for line in lines)
+
+
+def test_nightly_warn_digest_uses_one_light_line_and_verbose_details_footer():
+    nightly = load_nightly()
+    warning = {
+        "id": "cron.job_health", "profile": "profile-1", "status": "warn",
+        "severity": "medium", "title": "Cron job health", "evidence": "private detail",
+    }
+
+    rendered = nightly._digest([warning], [], [])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "Minor flare-up, nothing fatal." in lines or "Nothing terminal, just a few loose bandages." in lines
+    assert rendered.count("Minor flare-up, nothing fatal.") + rendered.count(
+        "Nothing terminal, just a few loose bandages."
+    ) == 1
+    assert "Details: emh check --verbose" in rendered
+    assert "private detail" not in rendered
+
 
 
 
@@ -474,19 +540,24 @@ def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_stat
     log_path = logs / "gateway.log"
     fixture_value = "sk-proj-" + "abcdefghijklmnopQRST"
     fixture_marker = "«redacted:" + fixture_value + "»"
+    private_sample = "NIGHTLY_PRIVATE_LOG_SAMPLE"
     log_path.write_text(
         "MCP server failed to start " + "to" + "ken" + "=" + fixture_marker
-        + " host=nightly-host.example.com\n",
+        + " " + private_sample + " host=nightly-host.example.com\n",
         encoding="utf-8",
     )
     before = tree_fingerprint(tmp_path, excluded=(state,))
     introduced = run_nightly(home, state)
     assert introduced.returncode == 0, introduced.stderr
     assert introduced.stdout
-    assert "logs.signature.mcp_start_failure" in introduced.stdout
+    assert "[FAIL] MCP server failed to start" in introduced.stdout
+    assert "logs.signature.mcp_start_failure" not in introduced.stdout
     assert "nightly-host" not in introduced.stdout
     assert fixture_value not in introduced.stdout
-    assert len(introduced.stdout.splitlines()) <= 40
+    assert private_sample not in introduced.stdout
+    assert "{" not in introduced.stdout and "}" not in introduced.stdout
+    assert "logs.signature." not in introduced.stdout
+    assert len(introduced.stdout.splitlines()) <= 8
     assert tree_fingerprint(tmp_path, excluded=(state,)) == before
 
     unchanged = run_nightly(home, state)
@@ -506,9 +577,10 @@ def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_stat
     after_remove = tree_fingerprint(tmp_path, excluded=(state,))
     resolved = run_nightly(home, state)
     assert resolved.returncode == 0, resolved.stderr
-    assert "Resolved" in resolved.stdout
-    assert "logs.signature.mcp_start_failure" in resolved.stdout
-    assert len(resolved.stdout.splitlines()) <= 40
+    assert "Resolved:" in resolved.stdout
+    assert "[OK] MCP server failed to start" in resolved.stdout
+    assert "logs.signature.mcp_start_failure" not in resolved.stdout
+    assert len(resolved.stdout.splitlines()) <= 8
     assert tree_fingerprint(tmp_path, excluded=(state,)) == after_remove
 
 
@@ -579,7 +651,10 @@ def test_flat_nightly_installation_runs_scanner_nightly_and_check_cli(tmp_path):
         timeout=60,
     )
     assert first.returncode == 0, first.stderr
-    assert "logs.signature.mcp_start_failure" in first.stdout
+    assert "[FAIL] MCP server failed to start" in first.stdout
+    assert "logs.signature." not in first.stdout
+    assert "{" not in first.stdout and "}" not in first.stdout
+    assert len(first.stdout.splitlines()) <= 8
     assert second.returncode == 0, second.stderr
     assert second.stdout == ""
     assert (state_dir / "snapshot.json").is_file()
