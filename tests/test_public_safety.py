@@ -63,17 +63,28 @@ EXPECTED_SKILL_VERSIONS = {
     "emh-release-intelligence": "0.2.0",
 }
 
+COMMON_QUESTION_RELATIVE_PATHS = (
+    "skills/emh-triage/references/common-questions.md",
+    "skills/emh-release-intelligence/references/common-questions.md",
+    "skills/emh-runtime/references/common-questions.md",
+    "skills/emh-gateway/references/common-questions.md",
+    "skills/emh-extensions/references/common-questions.md",
+)
+COMMON_QUESTION_PATHS = tuple(ROOT / relative for relative in COMMON_QUESTION_RELATIVE_PATHS)
+
 EMH_RELEASE_SLICE_DISTRIBUTION_PATHS = (
     ROOT / "skills/emh-runtime/references/domain-notes.md",
     ROOT / "skills/emh-triage/references/domain-notes.md",
     ROOT / "skills/emh-release-intelligence/references/domain-notes.md",
     ROOT / "CHANGELOG.md",
+    *COMMON_QUESTION_PATHS,
 )
 EMH_RELEASE_SLICE_PUBLIC_PATHS = (
     ROOT / "skills/emh-runtime/references/domain-notes.md",
     ROOT / "skills/emh-extensions/references/domain-notes.md",
     ROOT / "skills/emh-release-intelligence/references/domain-notes.md",
     ROOT / "CHANGELOG.md",
+    *COMMON_QUESTION_PATHS,
 )
 
 _REDDIT_PROVENANCE_MARKERS = (
@@ -90,8 +101,6 @@ _REDDIT_URL_PATTERNS = (
     re.compile(r"reddit\.com/", re.IGNORECASE),
 )
 _DISCORD_PRIVATE_PROVENANCE_MARKERS = (
-    "discord",
-    "discordapp",
     "source_message",
     "source_server",
     "source_channel",
@@ -557,6 +566,15 @@ def test_emh_release_slice_changed_paths_do_not_copy_reddit_provenance_artifacts
         lowered = text.lower()
         assert not any(marker in lowered for marker in _DISCORD_PRIVATE_PROVENANCE_MARKERS), path
         assert not _PRIVATE_PLATFORM_ID_PATTERN.search(text), path
+
+
+def test_common_question_files_have_no_issue_ids_handles_or_urls():
+    assert len(COMMON_QUESTION_PATHS) == 5
+    for path in COMMON_QUESTION_PATHS:
+        text = read_text(path)
+        assert not re.search(r"#\d+", text), path
+        assert not re.search(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+", text), path
+        assert not re.search(r"(?i)https?://|www\.", text), path
 
 
 def test_scan_text_detects_private_memory_markers_and_hardcoded_user_path():

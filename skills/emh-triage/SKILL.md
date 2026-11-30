@@ -59,6 +59,7 @@ This runs the script directly without a model call. In this scheduled form, it u
 
 ## Decision tree
 
+- If the complaint matches a common question, open the owning skill's references/common-questions.md first.
 - If all requested checks are supported and pass, say only that those checks passed; do not imply the whole profile or fleet is healthy.
 - If `warn` or `fail` appears, identify the owner: native doctor, native sibling command, EMH cross-profile/evidence interpretation, or a domain-specific edge.
 - If `unsupported` or `unknown` appears, name the exact gap and either select a supported check or stop for missing scope; never convert it into pass.

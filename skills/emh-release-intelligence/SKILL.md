@@ -72,6 +72,7 @@ Any mutation must be expressed only as a `fix_plan` with `requires_approval: tru
 - `NO_REQUIRED_CHECKS` is not green CI; verify the exact remote target and required jobs.
 
 See [release and community-evidence notes](references/domain-notes.md) for update-stage, compatibility, publication and provenance details.
+See [common questions](references/common-questions.md) for short version-qualified answers and safe next evidence.
 
 ## Verification checklist
 

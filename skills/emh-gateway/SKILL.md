@@ -80,6 +80,7 @@ Any change must be an existing `fix_plan` with `requires_approval: true`, exact 
 - Keep scheduler/adapter diagnosis separate from a provider-model issue and a plugin/tool registration issue.
 
 See [gateway domain notes](references/domain-notes.md) and [shared response presentation](../emh-triage/references/response-templates.md). Preserve the domain workflow, evidence labels, and safety/approval rules while keeping the answer concise.
+See [common questions](references/common-questions.md) for first-stage evidence guidance and safe next steps.
 
 ## Verification checklist
 
