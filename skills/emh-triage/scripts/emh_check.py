@@ -2066,6 +2066,7 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
     state_counts = {name: 0 for name in ("scheduled", "paused", "running", "error", "completed", "other")}
     enabled_errors = 0
     delivery_errors = 0
+    queued_stale = 0
     stale = 0
     missing_references = 0
     paused = 0
@@ -2077,8 +2078,13 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         if state == "paused":
             paused += 1
         enabled = job.get("enabled") is True
-        if enabled and str(job.get("last_status") or "").casefold() == "error":
+        last_status = str(job.get("last_status") or "").casefold()
+        if enabled and last_status == "error":
             enabled_errors += 1
+        if last_status == "delivery_queued":
+            last_run = _parse_job_time(job.get("last_run_at"))
+            if last_run and (now - last_run).total_seconds() > 6 * 60 * 60:
+                queued_stale += 1
         if job.get("last_delivery_error"):
             delivery_errors += 1
         interval = _job_interval_seconds(job.get("schedule"))
@@ -2097,17 +2103,20 @@ def _check_cron_job_health(home: Path, profile_id: str, private_ids, hosts):
         status, severity = "unknown", "info"
         extra = " Job scan capped at 1000."
     else:
-        issues = enabled_errors + delivery_errors + stale + missing_references
+        issues = enabled_errors + delivery_errors + queued_stale + stale + missing_references
         status, severity = ("warn", "low") if issues else ("pass", "info")
         extra = ""
+    title = "Scheduled job health"
+    if queued_stale:
+        title = "Scheduled message record still queued ({} jobs)".format(queued_stale)
     evidence = (
         "Jobs by state: scheduled={}, paused={}, running={}, error={}, completed={}, other={}; "
-        "enabled job errors: {}; delivery errors: {}; stale scheduled jobs: {}; "
+        "enabled job errors: {}; delivery errors: {}; queued delivery records: {}; stale scheduled jobs: {}; "
         "missing file references: {}; paused jobs: {}.{}"
     ).format(state_counts["scheduled"], state_counts["paused"], state_counts["running"],
              state_counts["error"], state_counts["completed"], state_counts["other"],
-             enabled_errors, delivery_errors, stale, missing_references, paused, extra)
-    return _finding("cron.job_health", profile_id, status, severity, "Cron job health", evidence,
+             enabled_errors, delivery_errors, queued_stale, stale, missing_references, paused, extra)
+    return _finding("cron.job_health", profile_id, status, severity, title, evidence,
                     command, private_ids, hosts)
 
 
@@ -2609,6 +2618,10 @@ def _human_category(finding: Dict[str, object]) -> Optional[str]:
 
 def _human_name(finding: Dict[str, object]) -> str:
     identifier = str(finding.get("id", ""))
+    if identifier == "cron.job_health":
+        title = finding.get("title")
+        if isinstance(title, str) and title.startswith("Scheduled message record still queued ("):
+            return title
     if identifier == "logs.signature.provider_auth_401":
         return "Provider login rejected"
     if identifier.startswith("logs.signature."):
@@ -2619,6 +2632,10 @@ def _human_name(finding: Dict[str, object]) -> str:
 
 def _human_action(finding: Dict[str, object]) -> str:
     identifier = str(finding.get("id", ""))
+    title = finding.get("title")
+    if (identifier == "cron.job_health" and isinstance(title, str)
+            and title.startswith("Scheduled message record still queued (")):
+        return "The message may have arrived; check with hermes cron list"
     if identifier.startswith("logs.signature."):
         signature_id = identifier.rsplit(".", 1)[-1]
         action = finding.get("plain_action")

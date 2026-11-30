@@ -875,6 +875,41 @@ def test_cron_job_health_reports_issues_without_job_names_or_prompts(tmp_path):
     assert "private delivery detail" not in result.stdout
 
 
+def test_cron_job_health_warns_for_an_old_queued_record_without_opening_delivery_ledger(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    now = datetime.now(timezone.utc)
+    old_run = (now - timedelta(hours=6, minutes=1)).isoformat()
+    recent_run = (now - timedelta(hours=5, minutes=59)).isoformat()
+    payload = {"jobs": {
+        "queued-old": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued",
+                       "last_run_at": old_run},
+        "queued-recent": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued",
+                           "last_run_at": recent_run},
+        "finished-old": {"enabled": True, "state": "scheduled", "last_status": "delivered",
+                          "last_run_at": old_run},
+        "queued-no-time": {"enabled": True, "state": "scheduled", "last_status": "delivery_queued"},
+    }}
+    (home / "cron" / "jobs.json").write_text(json.dumps(payload), encoding="utf-8")
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    result = run_check(tmp_path, home, executable, "--checks", "cron.job_health", "--json")
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"] if item["id"] == "cron.job_health")
+    assert finding["status"] == "warn"
+    assert finding["severity"] == "low"
+    assert finding["title"] == "Scheduled message record still queued (1 jobs)"
+    assert "queued delivery records: 1" in finding["evidence"]
+    assert not (home / "cron" / "deliveries.db").exists()
+
+    compact = run_check(tmp_path, home, executable, "--checks", "cron.job_health")
+    assert compact.returncode == 0, compact.stderr
+    assert "- Scheduled message record still queued (1 jobs)" in compact.stdout
+    assert "→ The message may have arrived; check with hermes cron list" in compact.stdout
+    assert "queued delivery records" not in compact.stdout
+
+
 def test_mcp_servers_checks_stdio_commands_without_emitting_args_or_env(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
