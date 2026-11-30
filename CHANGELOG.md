@@ -49,6 +49,7 @@ These are the public weekly release notes for EMH. The newest entries are public
 
 ### Changed
 
+- Refreshed the infographic: new uniform artwork, corrected quote ("I am sworn to do no harm"), and a new "How EMH answers" row for common questions.
 - Rewrote the README for first-time users and updated the infographic to show the check, watch, learn, and rescue flows.
 
 ### Convention
