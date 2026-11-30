@@ -16,6 +16,12 @@ Use this matrix as an EMH Recommendation for choosing the smallest read-only pro
 | Tool is absent, denied, malformed, mis-dispatched, or truncated | Registration, requirement gate, toolset resolution, schema, approval, dispatch, handler/backend, result shape, fresh session | `emh-extensions` | No enable/disable/install/reload/invoke/backend change without approval |
 | Update question, interruption, failure, or regression | `source_status.py --offline`, installed path/method/source summary, backup/rollback readiness, lock/process metadata, bounded stage evidence | `emh-release-intelligence` | Never fetch, update, restart, reset, checkout, restore, delete, or roll back automatically |
 | Host/platform or execution-backend mismatch | Host OS/runtime and separate backend OS/cwd/path/permission/environment/network/process/persistence/artifact evidence | `emh-runtime`: macOS/Linux/native Windows/WSL and supported execution backends | Propose only the smallest approved environment/backend change |
+| First working setup | One concrete task, one profile, one complete run | `emh-triage` | Add capabilities incrementally; no unattended integrations without approval |
+| Windows/WSL choice or fresh installer dependency failure | OS, install method, exact failing stage, redacted error | `emh-triage` | Use the current OS-specific install path; do not repeat installs or delete environments by default |
+| Docker still runs an old Hermes image after update | Image reference, container recreation, persistent-data mount and runtime version | `emh-release-intelligence` | Preserve data and require backup/approval before recreation |
+| Cross-profile credentials, memory, tools or empty picker | Effective profile/home for the exact process, profile inventory and session origin | `emh-extensions` | No profile recreation, credential change, or reload without approval |
+| Plugin missing after update | Offline update-disablement record, installed/enabled state and runtime stage | `emh-extensions` | Do not install or enable code as a diagnostic probe |
+| Skill commands missing or MCP tools/auth mismatch | Skill inventory, MCP configuration, effective profile and fresh-session schema | `emh-extensions` | No install, trust change, reauthentication or live MCP test without approval |
 
 ## Interpretation boundaries
 
