@@ -21,7 +21,9 @@ REQUIRED_SKILLS = {
     "emh-rescue-media": "skills/emh-rescue-media/SKILL.md",
     "emh-release-intelligence": "skills/emh-release-intelligence/SKILL.md",
 }
-EXPECTED_SKILL_VERSIONS = {name: "0.2.0" for name in REQUIRED_SKILLS}
+# Policy: every skill carries the distribution version and moves with each release.
+DISTRIBUTION_VERSION = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))["version"]
+EXPECTED_SKILL_VERSIONS = {name: DISTRIBUTION_VERSION for name in REQUIRED_SKILLS}
 REQUIRED_REFERENCES = (
     "skills/emh-triage/references/evidence-and-source-policy.md",
     "skills/emh-triage/references/safety-and-redaction.md",
@@ -328,10 +330,10 @@ def test_all_portable_skills_have_public_contract_frontmatter_and_sections():
         )
         for section in sections:
             assert _has_markdown_heading(body, section), f"{section} missing from {relative}"
-        if frontmatter["version"] == "0.2.0":
-            hermes = frontmatter["metadata"]["hermes"]
-            assert hermes["tags"]
-            assert hermes["related_skills"]
+        assert frontmatter["version"] == DISTRIBUTION_VERSION
+        hermes = frontmatter["metadata"]["hermes"]
+        assert hermes["tags"]
+        assert hermes["related_skills"]
         assert all(label in body for label in CASE_LABELS)
         assert all(label in body for label in EVIDENCE_LABELS)
 
@@ -343,7 +345,8 @@ def test_readme_documents_exact_inventory_and_mixed_version_policy():
     assert "distribution version: `0.5.0`" in lower
     assert all(f"`{name}`" in readme for name in REQUIRED_SKILLS)
     assert "six class-level skills" in lower
-    assert "all six use the v0.2 contract at `0.2.0`" in lower
+    assert "every skill carries the distribution version" in lower
+    assert all(f"| `{name}` | `{DISTRIBUTION_VERSION}` |" in readme for name in REQUIRED_SKILLS)
     assert "exactly six class-level skills" in lower
     assert "only the named `emh-*` skill directories" in lower
     assert "generic github operator overlays are not public payload" in lower

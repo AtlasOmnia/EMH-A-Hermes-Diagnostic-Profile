@@ -152,16 +152,16 @@ Official documentation is authoritative: https://hermes-agent.nousresearch.com/d
 
 ### Skill inventory and version policy
 
-The distribution contains exactly six class-level skills. All six use the v0.2 contract at `0.2.0`. The six entrypoints interpret EMH and native Hermes evidence, route to the narrowest relevant domain reference, and avoid re-describing doctor-owned checks. Five of them carry a `references/common-questions.md` guide with plain answers to frequent questions in their area.
+The distribution contains exactly six class-level skills. Every skill carries the distribution version and moves with each release, so a skill's version always tells you which EMH release it belongs to. The six entrypoints interpret EMH and native Hermes evidence, route to the narrowest relevant domain reference, and avoid re-describing doctor-owned checks. Five of them carry a `references/common-questions.md` guide with plain answers to frequent questions in their area.
 
 | Skill | Version | Scope |
 | --- | --- | --- |
-| `emh-triage` | `0.2.0` | Entry: interpret `emh check` JSON and native doctor evidence, route common questions to the owning skill, label confidence, choose a safe route, and request consent |
-| `emh-runtime` | `0.2.0` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
-| `emh-gateway` | `0.2.0` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
-| `emh-extensions` | `0.2.0` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
-| `emh-rescue-media` | `0.2.0` | Preservation-first state recovery and standalone rescue-media workflows |
-| `emh-release-intelligence` | `0.2.0` | Offline version/regression comparison, update recovery, and bounded community evidence |
+| `emh-triage` | `0.5.0` | Entry: interpret `emh check` JSON and native doctor evidence, route common questions to the owning skill, label confidence, choose a safe route, and request consent |
+| `emh-runtime` | `0.5.0` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
+| `emh-gateway` | `0.5.0` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
+| `emh-extensions` | `0.5.0` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
+| `emh-rescue-media` | `0.5.0` | Preservation-first state recovery and standalone rescue-media workflows |
+| `emh-release-intelligence` | `0.5.0` | Offline version/regression comparison, update recovery, and bounded community evidence |
 
 ## License
 
