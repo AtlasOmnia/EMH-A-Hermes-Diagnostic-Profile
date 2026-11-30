@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -51,6 +52,67 @@ CHECK_IDS = (
 )
 BASE_CAPABILITIES = ("profile list",)
 NATIVE_CAPABILITIES = ("doctor", "cron doctor")
+MAX_HUMAN_LINES = 15
+
+PLAIN_CHECK_NAMES = {
+    "hermes.executable": "Hermes CLI",
+    "hermes.capabilities": "Hermes CLI commands",
+    "profiles.inventory": "Profile roster",
+    "profiles.config_drift": "Profile settings differ",
+    "profiles.delete_incomplete": "Incomplete profile deletion",
+    "profiles.shared_push_credential": "Shared push credentials",
+    "skills.links": "Skill links",
+    "skills.link_farm": "Linked skills on external storage",
+    "gateway.external_volume_paths": "Gateway or cron paths outside internal storage",
+    "cron.store_readable": "Scheduled-job file",
+    "cron.job_health": "Scheduled job health",
+    "mcp.servers": "MCP server commands",
+    "auth.expiry": "Provider login expiry",
+    "state.db.presence": "State database file",
+    "state.db.wal": "State database growth",
+    "logs.scan": "Log scan coverage",
+    "logs.signatures": "Log findings",
+    "native.doctor": "Native doctor",
+    "native.cron.doctor": "Native cron doctor",
+    "runner.error": "Check runner",
+}
+
+CHECK_ACTIONS = {
+    "hermes.executable": "Check that Hermes is installed and on PATH.",
+    "hermes.capabilities": "Check the installed Hermes version and supported commands.",
+    "profiles.inventory": "Run hermes profile list.",
+    "profiles.config_drift": "Review the differences; align settings only if unintended.",
+    "profiles.delete_incomplete": "Review the profile before considering cleanup.",
+    "profiles.shared_push_credential": "Use separate push credentials if the sharing is unintended.",
+    "skills.links": "Review the affected skills directory and link targets.",
+    "skills.link_farm": "Move shared skills to internal storage.",
+    "gateway.external_volume_paths": "Move paths to internal storage or grant Full Disk Access.",
+    "cron.store_readable": "Inspect with hermes cron doctor.",
+    "cron.job_health": "Inspect with hermes cron doctor.",
+    "mcp.servers": "Review configured server commands; endpoints were not contacted.",
+    "auth.expiry": "Refresh expiring tokens; check with hermes auth list.",
+    "state.db.presence": "Confirm the selected Hermes home and database path.",
+    "state.db.wal": "Back up before considering database cleanup.",
+    "logs.scan": "Narrow the scan with --profile.",
+    "runner.error": "Retry with a narrower read-only scope.",
+}
+
+HEALTHY_PERSONA_LINES = (
+    "All vitals normal. I'll be in sickbay if you invent a new crisis.",
+    "Nothing broken. Almost disappointing.",
+)
+WARN_PERSONA_LINES = (
+    "Minor flare-up, nothing fatal.",
+    "Nothing terminal, just a few loose bandages.",
+)
+UNKNOWN_PERSONA_LINES = (
+    "Some vitals are off-screen; I don't guess.",
+    "Incomplete chart—narrow the check before calling it healthy.",
+)
+SERIOUS_PERSONA_LINES = (
+    "Let's stabilize this first.",
+    "Priority one: this needs attention.",
+)
 
 
 class RunnerError(Exception):
@@ -2199,6 +2261,191 @@ def _render_table(report: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def _human_category(finding: Dict[str, object]) -> Optional[str]:
+    status = str(finding.get("status", "unknown"))
+    if status == "pass":
+        return None
+    if status == "fail" or str(finding.get("severity", "")).lower() == "critical":
+        return "fail"
+    if status == "warn":
+        return "warn"
+    return "unchecked"
+
+
+def _human_name(finding: Dict[str, object]) -> str:
+    identifier = str(finding.get("id", ""))
+    if identifier == "logs.signature.provider_auth_401":
+        return "Provider login rejected"
+    if identifier.startswith("logs.signature."):
+        title = finding.get("title")
+        return str(title) if isinstance(title, str) and title else "Log finding"
+    return PLAIN_CHECK_NAMES.get(identifier, "Other diagnostic check")
+
+
+def _human_action(finding: Dict[str, object]) -> str:
+    identifier = str(finding.get("id", ""))
+    if identifier.startswith("logs.signature."):
+        signature = identifier.rsplit(".", 1)[-1]
+        if signature == "provider_auth_401":
+            return "Check API keys with hermes auth list."
+        if signature == "sqlite_io_error":
+            return "Preserve the database and WAL before recovery."
+        if signature.startswith("cron_"):
+            return "Inspect with hermes cron doctor."
+        if signature.startswith("gateway_"):
+            return "Review gateway credentials without sharing them."
+        if signature == "mcp_start_failure":
+            return "Review the configured server command."
+        return "Review the related component before changing anything."
+    if identifier.startswith("native."):
+        return "Use --native only after reviewing its network and write disclosure."
+    return CHECK_ACTIONS.get(identifier, "Review the related component before changing anything.")
+
+
+def _profile_count(items: Sequence[Dict[str, object]]) -> int:
+    profiles = set()
+    for finding in items:
+        profile = finding.get("profile")
+        if isinstance(profile, str) and profile:
+            profiles.add(profile)
+        evidence = str(finding.get("evidence", ""))
+        profiles.update(re.findall(r"\bprofile-[0-9]+\b", evidence))
+    return len(profiles)
+
+
+def _group_count_suffix(identifier: str, items: Sequence[Dict[str, object]]) -> str:
+    if identifier == "profiles.config_drift":
+        evidence = str(items[0].get("evidence", "")) if items else ""
+        match = re.search(r"Allowlisted config keys differ:\s*(.*)", evidence)
+        if match:
+            count = len([part for part in match.group(1).split(";") if part.strip()])
+            if count:
+                return " ({} {})".format(count, "key" if count == 1 else "keys")
+    if identifier == "logs.scan":
+        evidence = str(items[0].get("evidence", "")) if items else ""
+        try:
+            payload = json.loads(evidence)
+        except (TypeError, ValueError):
+            payload = {}
+        skipped = payload.get("skipped_files", 0) if isinstance(payload, dict) else 0
+        if isinstance(skipped, int) and skipped > 0:
+            return " ({} files skipped)".format(skipped)
+    profiles = _profile_count(items)
+    if profiles:
+        return " ({} {})".format(profiles, "profile" if profiles == 1 else "profiles")
+    return ""
+
+
+def _truncate_words(text: str, limit: int = 190) -> str:
+    cleaned = " ".join(str(text).split())
+    if len(cleaned) <= limit:
+        return cleaned
+    boundary = cleaned[:limit + 1].rsplit(" ", 1)[0].rstrip(" ,;:")
+    if not boundary:
+        return cleaned
+    return boundary + "…"
+
+
+def _persona_line(findings: Sequence[Dict[str, object]], pass_count: int) -> str:
+    categories = [_human_category(item) for item in findings]
+    if "fail" in categories:
+        options = SERIOUS_PERSONA_LINES
+    elif "unchecked" in categories or pass_count == 0 and not categories:
+        options = UNKNOWN_PERSONA_LINES
+    elif "warn" in categories:
+        options = WARN_PERSONA_LINES
+    else:
+        options = HEALTHY_PERSONA_LINES
+    material = "\n".join(sorted(
+        "{}:{}:{}".format(item.get("id", ""), item.get("status", ""), item.get("profile", ""))
+        for item in findings
+    ))
+    index = int.from_bytes(hashlib.sha256(material.encode("utf-8")).digest()[:4], "big") % len(options)
+    return options[index]
+
+
+def _render_human(report: Dict[str, object]) -> str:
+    findings = [item for item in report.get("findings", []) if isinstance(item, dict)]
+    summary = report.get("summary", {})
+    raw_counts = summary.get("counts", {}) if isinstance(summary, dict) else {}
+    pass_count = raw_counts.get("pass", sum(1 for item in findings if item.get("status") == "pass"))
+    if not isinstance(pass_count, int):
+        pass_count = 0
+
+    groups: Dict[Tuple[str, str], List[Dict[str, object]]] = {}
+    counts = {"fail": 0, "warn": 0, "unchecked": 0}
+    for finding in findings:
+        category = _human_category(finding)
+        if category is None:
+            continue
+        counts[category] += 1
+        key = (str(finding.get("id", "")), category)
+        groups.setdefault(key, []).append(finding)
+
+    summary_parts = []
+    if counts["fail"]:
+        summary_parts.append("{} fail{}".format(counts["fail"], "" if counts["fail"] == 1 else "s"))
+    if counts["warn"]:
+        summary_parts.append("{} warning{}".format(counts["warn"], "" if counts["warn"] == 1 else "s"))
+    if counts["unchecked"]:
+        summary_parts.append("{} unchecked".format(counts["unchecked"]))
+    if not summary_parts and pass_count == 0:
+        summary_text = "no findings"
+    elif not summary_parts:
+        summary_text = "0 issues"
+    else:
+        summary_text = ", ".join(summary_parts)
+    targets = report.get("targets", [])
+    profile_count = len(targets) if isinstance(targets, list) else 0
+    profile_label = "profile" if profile_count == 1 else "profiles"
+    summary_line = "EMH Check — {} ({} passed, {} {})".format(
+        summary_text, pass_count, profile_count, profile_label,
+    )
+
+    section_labels = {
+        "fail": "FAIL:",
+        "warn": "WARN:",
+        "unchecked": "UNCHECKED (not confirmed healthy):",
+    }
+    category_order = {"fail": 0, "warn": 1, "unchecked": 2}
+    ordered_groups = sorted(
+        ((identifier, category, items)
+         for (identifier, category), items in groups.items()),
+        key=lambda group: (category_order[group[1]], _human_name(group[2][0]).casefold(), group[0]),
+    )
+
+    def compose(selected: Sequence[Tuple[str, str, List[Dict[str, object]]]],
+                omitted: bool = False) -> List[str]:
+        lines = [summary_line, _persona_line(findings, pass_count)]
+        for category in ("fail", "warn", "unchecked"):
+            matching = [group for group in selected if group[1] == category]
+            if not matching:
+                continue
+            lines.append(section_labels[category])
+            for identifier, _group_category, items in matching:
+                status = str(items[0].get("status", "unknown"))
+                name = _human_name(items[0])
+                if status == "unknown":
+                    name += " could not be confirmed"
+                elif status == "unsupported":
+                    name += " is unavailable"
+                suffix = _group_count_suffix(identifier, items)
+                action = _human_action(items[0])
+                lines.append(_truncate_words("- {}{} → {}".format(name, suffix, action)))
+        if omitted:
+            lines.append("- Additional findings omitted; use --verbose for the full table.")
+        lines.append("Details: emh check --verbose | Machine output: --json")
+        return lines
+
+    lines = compose(ordered_groups)
+    if len(lines) > MAX_HUMAN_LINES:
+        for keep_count in range(len(ordered_groups) - 1, -1, -1):
+            lines = compose(ordered_groups[:keep_count], omitted=True)
+            if len(lines) <= MAX_HUMAN_LINES:
+                break
+    return "\n".join(lines)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
@@ -2208,6 +2455,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-hermes-exec", action="store_true",
                         help="skip all Hermes CLI subprocesses; run filesystem-only checks")
     parser.add_argument("--json", action="store_true", help="emit schema-versioned JSON findings")
+    parser.add_argument("--verbose", action="store_true", help="show the full per-check evidence table")
     parser.add_argument("--checks", metavar="ID,...", help="comma-separated check IDs")
     parser.add_argument("--hermes", metavar="PATH", help="use this Hermes executable")
     parser.add_argument("--show-profile-names", action="store_true", help="show selected profile names explicitly")
@@ -2245,7 +2493,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("Disclosure: --native runs hermes doctor and hermes cron doctor; these may make network calls and a transient write.", file=sys.stderr)
         print(json.dumps(report, indent=2))
     else:
-        print(_render_table(report))
+        print(_render_table(report) if args.verbose else _render_human(report))
     return exit_code
 
 
