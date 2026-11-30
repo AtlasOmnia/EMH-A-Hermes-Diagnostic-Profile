@@ -1398,6 +1398,7 @@ def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
         ("home-plugin", "pass"),
         ("unresolved-install", "unknown"),
         ("entry-point", "unknown"),
+        ("invalid-provider-shape", "unknown"),
         ("unreadable-config", "unknown"),
     ],
 )
@@ -1415,11 +1416,14 @@ def test_memory_provider_ready_checks_presence_without_exposing_config_or_mutati
         "home-plugin": "local-memory",
         "unresolved-install": "not-installed",
         "entry-point": "vendor:MemoryProvider",
+        "invalid-provider-shape": "secret-provider",
         "unreadable-config": "secret-provider",
     }[scenario]
     if scenario == "unreadable-config":
         (home / "config.yaml").write_text(
             "memory: [PRIVATE_CONFIG_CANARY\n", encoding="utf-8")
+    elif scenario == "invalid-provider-shape":
+        (home / "config.yaml").write_text("memory: []\n", encoding="utf-8")
     else:
         (home / "config.yaml").write_text(
             "memory:\n  provider: {!r}\n".format(provider), encoding="utf-8")
@@ -1493,7 +1497,7 @@ def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_
     memory_dir = home / "memories"
     if scenario == "under-limit":
         memory_dir.mkdir()
-        (memory_dir / "MEMORY.md").write_text("PRIVATE_MEMORY_CANARY", encoding="utf-8")
+        (memory_dir / "MEMORY.md").write_text("ENTRY_BODY_CANARY_7Q", encoding="utf-8")
         (memory_dir / "USER.md").write_text("user", encoding="utf-8")
     elif scenario == "at-limit-unicode":
         memory_dir.mkdir()
@@ -1514,7 +1518,7 @@ def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_
                    if item["id"] == "memory.builtin_capacity")
     assert finding["status"] == expected
     assert finding["profile"] == "profile-1"
-    assert "PRIVATE_MEMORY_CANARY" not in finding["evidence"]
+    assert "ENTRY_BODY_CANARY_7Q" not in finding["evidence"]
     assert str(tmp_path) not in finding["evidence"]
     assert before == after
     if scenario == "at-limit-unicode":
@@ -1522,6 +1526,71 @@ def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_
         assert "user profile: 1 of 1 chars" in finding["evidence"]
         human = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity")
         assert "Built-in memory is full (1 profile) → Trim or consolidate old entries." in human.stdout
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [("intersection", "warn"), ("record-only", "pass"), ("not-recorded", "pass"),
+     ("invalid-shape", "unknown"), ("unreadable-config", "unknown")],
+)
+def test_plugins_disabled_by_update_uses_disabled_intersection_without_exposing_config_or_writing(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+    default_config = {
+        "intersection": (
+            "plugins:\n  disabled_by_update:\n    public-addon:\n      reason: PRIVATE_REASON_CANARY\n"
+            "  disabled: [public-addon]\n"),
+        "record-only": "plugins:\n  disabled_by_update: {public-addon: {enabled: true}}\n  disabled: []\n",
+        "not-recorded": "plugins:\n  disabled_by_update: {}\n  disabled: [public-addon]\n",
+        "unreadable-config": "plugins: [PRIVATE_CONFIG_CANARY\n",
+    }.get(scenario, "plugins: []\n")
+    (home / "config.yaml").write_text(default_config, encoding="utf-8")
+    profile_home = home / "profiles" / "northstar"
+    profile_home_config = profile_home / "config.yaml"
+    profile_home_config.write_text(
+        "plugins:\n  disabled_by_update: {another-addon: {enabled: true}}\n  disabled: []\n",
+        encoding="utf-8",
+    )
+    before = factory.tree_fingerprint(home)
+
+    result = run_check(
+        tmp_path, home, executable, "--all-profiles", "--checks", "plugins.disabled_by_update", "--json",
+    )
+
+    after = factory.tree_fingerprint(home)
+    assert result.returncode == 0, result.stderr
+    findings = json.loads(result.stdout)["findings"]
+    assert [item["status"] for item in findings] == [expected, "pass"]
+    assert [item["profile"] for item in findings] == ["profile-1", "profile-2"]
+    assert "northstar" not in result.stdout
+    assert "PRIVATE_REASON_CANARY" not in result.stdout
+    assert "PRIVATE_CONFIG_CANARY" not in result.stdout
+    assert str(tmp_path) not in " ".join(item["evidence"] for item in findings)
+    assert before == after
+    if scenario == "intersection":
+        assert "public-addon" in findings[0]["evidence"]
+        human = run_check(
+            tmp_path, home, executable, "--all-profiles", "--checks", "plugins.disabled_by_update",
+        )
+        assert "Plugin turned off by an update (1 profile) → Re-enable with hermes plugins enable <name>." in human.stdout
+
+
+def test_new_memory_and_plugin_unknown_findings_fit_default_output_budget(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    (home / "config.yaml").write_text("memory: [PRIVATE_CONFIG_CANARY\n", encoding="utf-8")
+
+    result = run_check(
+        tmp_path, home, executable, "--checks",
+        "memory.provider_ready,memory.builtin_capacity,plugins.disabled_by_update",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) <= 15
+    assert "PRIVATE_CONFIG_CANARY" not in result.stdout
 
 
 def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):

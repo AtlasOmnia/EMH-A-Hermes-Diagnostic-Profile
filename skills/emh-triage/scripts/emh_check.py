@@ -48,6 +48,7 @@ CHECK_IDS = (
     "mcp.servers",
     "memory.provider_ready",
     "memory.builtin_capacity",
+    "plugins.disabled_by_update",
     "auth.expiry",
     "state.db.presence",
     "state.db.wal",
@@ -73,6 +74,7 @@ PLAIN_CHECK_NAMES = {
     "mcp.servers": "MCP server commands",
     "memory.provider_ready": "Memory provider not installed",
     "memory.builtin_capacity": "Built-in memory is full",
+    "plugins.disabled_by_update": "Plugin turned off by an update",
     "auth.expiry": "Provider login expiry",
     "state.db.presence": "State database file",
     "state.db.wal": "State database growth",
@@ -98,6 +100,7 @@ CHECK_ACTIONS = {
     "mcp.servers": "Review configured server commands; endpoints were not contacted.",
     "memory.provider_ready": "Install or reselect it: hermes memory setup.",
     "memory.builtin_capacity": "Trim or consolidate old entries.",
+    "plugins.disabled_by_update": "Re-enable with hermes plugins enable <name>.",
     "auth.expiry": "Refresh expiring tokens; check with hermes auth list.",
     "state.db.presence": "Confirm the selected Hermes home and database path.",
     "state.db.wal": "Back up before considering database cleanup.",
@@ -1299,11 +1302,12 @@ def _scoped_yaml_anchors(lines, alias_wants):
     return anchors
 
 
-def _parse_config_drift_stdlib(text: str, extra_paths=()):
+def _parse_config_drift_stdlib(text: str, extra_paths=(), strict_roots=()):
     lines = _scoped_yaml_lines(text)
     wanted_by_root = {}
     for path in (*CONFIG_DRIFT_PATHS.values(), *extra_paths):
         wanted_by_root.setdefault(path[0], set()).add(path[1])
+    strict_roots = set(strict_roots)
     result = {}
     alias_wants = _config_drift_alias_wants(lines, wanted_by_root)
     anchors = _scoped_yaml_anchors(lines, alias_wants)
@@ -1314,12 +1318,24 @@ def _parse_config_drift_stdlib(text: str, extra_paths=()):
         root_index, end, raw_value = block
         anchor, inline = _yaml_value_anchor(raw_value)
         if inline:
-            selected = _parse_drift_flow_section(inline, wanted, anchors)
+            if inline.startswith("{") or inline.startswith("*"):
+                selected = _parse_drift_flow_section(inline, wanted, anchors)
+            else:
+                parsed = _yaml_target_scalar(inline, anchors)
+                if parsed is None:
+                    selected = {}
+                elif isinstance(parsed, dict):
+                    selected = {key: value for key, value in parsed.items() if key in wanted}
+                elif root_key in strict_roots:
+                    raise ValueError("targeted YAML section is not a mapping")
+                else:
+                    selected = {}
             if anchor:
                 anchors[anchor] = selected
         else:
             selected, _ = _parse_selected_mapping_block(
-                lines, root_index + 1, end, 0, wanted, anchors, strict=False,
+                lines, root_index + 1, end, 0, wanted, anchors,
+                strict=root_key in strict_roots,
             )
             if anchor:
                 anchors[anchor] = selected
@@ -1362,7 +1378,11 @@ def _load_config_for_checks(home: Path, extra_paths=()):
         import yaml
     except ImportError:
         try:
-            parsed = _parse_config_drift_stdlib(text, extra_paths=extra_paths)
+            parsed = _parse_config_drift_stdlib(
+                text,
+                extra_paths=extra_paths,
+                strict_roots={path[0] for path in extra_paths},
+            )
         except (ValueError, TypeError, RecursionError):
             return None
     else:
@@ -1505,15 +1525,7 @@ def _bundled_memory_provider_present(plugins_dir: Path, provider: str) -> Option
 def _check_memory_provider_ready(home: Path, profile_id: str, executable: Optional[Path],
                                  private_ids, hosts) -> Dict[str, object]:
     command = ("stat", "config.yaml", "plugins")
-    config_path = home / "config.yaml"
-    try:
-        config_path.lstat()
-    except FileNotFoundError:
-        config = {}
-    except OSError:
-        config = None
-    else:
-        config = _load_config_for_drift(home)
+    config = _load_config_for_checks(home, extra_paths=(("memory", "provider"),))
     if config is None:
         return _finding("memory.provider_ready", profile_id, "unknown", "info",
                         "Memory provider readiness", "Memory provider configuration could not be read safely.",
@@ -1658,6 +1670,53 @@ def _check_memory_builtin_capacity(home: Path, profile_id: str, private_ids, hos
     return _finding("memory.builtin_capacity", profile_id,
                     "warn" if full_count else "pass", "low" if full_count else "info",
                     "Built-in memory capacity", evidence, command, private_ids, hosts)
+
+
+PLUGIN_UPDATE_CONFIG_PATHS = (
+    ("plugins", "disabled_by_update"),
+    ("plugins", "disabled"),
+)
+PLUGIN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+MAX_PLUGIN_NAMES_EVIDENCE = 20
+
+
+def _check_plugins_disabled_by_update(home: Path, profile_id: str, private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml")
+    config = _load_config_for_checks(home, extra_paths=PLUGIN_UPDATE_CONFIG_PATHS)
+    if config is None:
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin update state could not be read safely.",
+                        command, private_ids, hosts)
+    plugins = config.get("plugins", {})
+    if plugins is None:
+        plugins = {}
+    if not isinstance(plugins, dict):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin configuration has an unsupported shape.",
+                        command, private_ids, hosts)
+    recorded = plugins.get("disabled_by_update") or {}
+    disabled = plugins.get("disabled") or []
+    if not isinstance(recorded, dict) or not isinstance(disabled, list) or any(
+            not isinstance(name, str) for name in disabled):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Plugin update state has an unsupported shape.",
+                        command, private_ids, hosts)
+    affected = sorted(set(recorded).intersection(disabled), key=lambda name: (name.casefold(), name))
+    if any(not isinstance(name, str) or not PLUGIN_NAME_PATTERN.fullmatch(name) for name in affected):
+        return _finding("plugins.disabled_by_update", profile_id, "unknown", "info",
+                        "Plugin turned off by an update", "Affected plugin names could not be reported safely.",
+                        command, private_ids, hosts)
+    if not affected:
+        return _finding("plugins.disabled_by_update", profile_id, "pass", "info",
+                        "Plugin turned off by an update",
+                        "No plugins are both recorded as disabled by an update and currently disabled.",
+                        command, private_ids, hosts)
+    visible = affected[:MAX_PLUGIN_NAMES_EVIDENCE]
+    evidence = "Plugins turned off by an update and still disabled: {}.".format(", ".join(visible))
+    if len(affected) > len(visible):
+        evidence += " {} more omitted.".format(len(affected) - len(visible))
+    return _finding("plugins.disabled_by_update", profile_id, "warn", "low",
+                    "Plugin turned off by an update", evidence, command, private_ids, hosts)
 
 
 def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
@@ -2456,6 +2515,8 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             findings.append(_check_memory_provider_ready(home, profile_id, executable, private_ids, hosts))
         if "memory.builtin_capacity" in selected:
             findings.append(_check_memory_builtin_capacity(home, profile_id, private_ids, hosts))
+        if "plugins.disabled_by_update" in selected:
+            findings.append(_check_plugins_disabled_by_update(home, profile_id, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:
