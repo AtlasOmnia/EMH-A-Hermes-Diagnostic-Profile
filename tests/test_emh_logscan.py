@@ -138,6 +138,31 @@ def test_registry_is_schema_versioned_and_cites_relative_upstream_sources():
         assert item["fix_plan"] is None or item["fix_plan"].get("requires_approval") is True
 
 
+def test_every_signature_has_a_specific_plain_action_used_by_compact_output(tmp_path):
+    signatures = signature_by_id()
+    logs = tmp_path / "home" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "agent.log").write_text(
+        "\n".join(positive for positive, _negative in SIGNATURE_CASES.values()) + "\n",
+        encoding="utf-8",
+    )
+
+    scanner = load_scanner()
+    findings = scanner.scan_logs([(tmp_path / "home", "profile-1")], since_days=7)
+    by_id = {finding["id"]: finding for finding in findings}
+    checker = load_module("emh_check_plain_actions", SCRIPT_DIR / "emh_check.py")
+    generic = "Review the related component before changing anything."
+
+    assert len(signatures) == len(SIGNATURE_CASES)
+    for signature_id, signature in signatures.items():
+        finding = by_id["logs.signature." + signature_id]
+        action = signature["plain_action"]
+        assert isinstance(action, str) and action.strip()
+        assert "\n" not in action and "\r" not in action
+        assert checker._human_action(finding) == action
+        assert action != generic
+
+
 def test_every_signature_has_positive_and_near_miss_negative_cases():
     signatures = signature_by_id()
     assert signatures.keys() == SIGNATURE_CASES.keys()
@@ -505,10 +530,48 @@ def test_nightly_warn_digest_uses_one_light_line_and_verbose_details_footer():
     assert rendered.count("Minor flare-up, nothing fatal.") + rendered.count(
         "Nothing terminal, just a few loose bandages."
     ) == 1
-    assert "Details: emh check --verbose" in rendered
+    assert "Details: run emh_check.py --verbose" in rendered
     assert "private detail" not in rendered
 
 
+
+
+def test_nightly_keeps_fail_and_unchecked_and_counts_omitted_changes():
+    nightly = load_nightly()
+    failed = {
+        "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+        "severity": "high", "title": "Provider login rejected", "evidence": "private",
+    }
+    unknown = {
+        "id": "logs.scan", "profile": None, "status": "unknown", "severity": "medium",
+        "title": "Hermes log scan", "evidence": "private",
+    }
+    warning_ids = (
+        "provider_forbidden_403", "web_fetch_forbidden", "provider_rate_limit_429",
+        "provider_quota_exhausted", "context_length_exceeded", "tool_timeout",
+        "delegation_failure", "mcp_start_failure", "mcp_connection_closed",
+    )
+    warnings = [{
+        "id": "logs.signature." + signature_id, "profile": None, "status": "warn",
+        "severity": "medium", "title": "Warning {}".format(index), "evidence": "private",
+        "plain_action": "Review this warning.",
+    } for index, signature_id in enumerate(warning_ids)]
+
+    rendered = nightly._digest([failed] + warnings, [unknown], [])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "[FAIL] Provider login rejected" in rendered
+    assert "[UNCHECKED] Log scan coverage could not be confirmed" in rendered
+    fail_index = next(index for index, line in enumerate(lines) if "[FAIL] Provider login rejected" in line)
+    unchecked_index = next(
+        index for index, line in enumerate(lines)
+        if "[UNCHECKED] Log scan coverage could not be confirmed" in line
+    )
+    assert fail_index < unchecked_index
+    assert sum("[WARN] Warning " in line for line in lines) == 1
+    assert "- +8 more changes" in lines
+    assert lines[-1] == "Details: run emh_check.py --verbose"
 
 
 def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path):
@@ -603,7 +666,7 @@ def test_nightly_digest_falls_back_when_console_cannot_encode_arrow(tmp_path):
     )
 
     assert changed.returncode == 0, changed.stderr
-    assert "[FAIL] MCP server failed to start -> Review the configured server command." in changed.stdout
+    assert "[FAIL] MCP server failed to start -> Check the configured MCP server command and its startup requirements." in changed.stdout
     assert "UnicodeEncodeError" not in changed.stderr
 
 

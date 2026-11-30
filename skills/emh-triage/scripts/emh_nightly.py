@@ -237,7 +237,7 @@ def _group_findings(items: Sequence[Dict[str, object]], *, resolved: bool = Fals
         category = "resolved" if resolved else (_human_category(finding) or "warn")
         key = (str(finding.get("id", "")), category)
         grouped.setdefault(key, []).append(finding)
-    order = {"fail": 0, "warn": 1, "unchecked": 2, "resolved": 3}
+    order = {"fail": 0, "unchecked": 1, "warn": 2, "resolved": 3}
     return sorted(
         ((identifier, category, findings) for (identifier, category), findings in grouped.items()),
         key=lambda group: (order[group[1]], _human_name(group[2][0]).casefold(), group[0]),
@@ -256,7 +256,7 @@ def _render_group(label: str, findings: Sequence[Dict[str, object]]) -> str:
 
     status = str(finding.get("status", "unknown"))
     category = _human_category(finding)
-    tag = "FAIL" if category == "fail" else "WARN"
+    tag = "FAIL" if category == "fail" else "UNCHECKED" if category == "unchecked" else "WARN"
     if status == "unknown":
         name += " could not be confirmed (not confirmed healthy)"
     elif status == "unsupported":
@@ -297,35 +297,47 @@ def _digest(new, worsened, resolved) -> str:
         return ""
     active_groups = _group_findings(active)
     resolved_groups = _group_findings(resolved, resolved=True)
-    entries = [("active", group) for group in active_groups]
-    entries.extend(("resolved", group) for group in resolved_groups)
+    required_groups = [group for group in active_groups if group[1] in ("fail", "unchecked")]
+    warning_groups = [group for group in active_groups if group[1] == "warn"]
     summary = _truncate_words(_event_summary(new, worsened, resolved), 180)
     persona = _persona_line(active, len(resolved) if not active else 0)
 
-    def compose(keep_count: int) -> List[str]:
-        selected = entries[:keep_count]
-        selected_active = [group for kind, group in selected if kind == "active"]
-        selected_resolved = [group for kind, group in selected if kind == "resolved"]
+    def compose(keep_warnings: int, keep_resolved: int) -> List[str]:
+        selected_warnings = warning_groups[:keep_warnings]
+        selected_resolved = resolved_groups[:keep_resolved]
+        selected_active = required_groups + selected_warnings
+        omitted_count = sum(len(group[2]) for group in warning_groups[keep_warnings:])
+        omitted_count += sum(len(group[2]) for group in resolved_groups[keep_resolved:])
         lines = [summary, persona]
         if selected_active:
             lines.append("New/Worsened:")
-            lines.extend(_render_group("NEW/WORSENED", group[2]) for group in selected_active)
+            lines.extend(
+                _render_group("NEW/WORSENED", group[2])
+                for group in sorted(selected_active, key=lambda group: (
+                    {"fail": 0, "unchecked": 1, "warn": 2}[group[1]],
+                    _human_name(group[2][0]).casefold(), group[0],
+                ))
+            )
         if selected_resolved:
             first_group = selected_resolved[0]
             first_line = _render_group("RESOLVED", first_group[2])
             lines.append(first_line.replace("- ", "Resolved: ", 1))
             lines.extend(_render_group("RESOLVED", group[2]) for group in selected_resolved[1:])
-        if keep_count < len(entries):
-            lines.append("- Additional changes omitted.")
+        if omitted_count:
+            lines.append("- +{} more changes".format(omitted_count))
         if active_groups:
-            lines.append("Details: emh check --verbose")
+            lines.append("Details: run emh_check.py --verbose")
         return lines
 
-    for keep_count in range(len(entries), -1, -1):
-        lines = compose(keep_count)
+    for keep_warnings in range(len(warning_groups), -1, -1):
+        lines = compose(keep_warnings, len(resolved_groups))
         if len(lines) <= MAX_DIGEST_LINES:
             return "\n".join(lines)
-    return "\n".join(compose(0))
+    for keep_resolved in range(len(resolved_groups) - 1, -1, -1):
+        lines = compose(0, keep_resolved)
+        if len(lines) <= MAX_DIGEST_LINES:
+            return "\n".join(lines)
+    return "\n".join(compose(0, 0))
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -1344,6 +1344,51 @@ def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
     } for line in healthy_lines) == 1
 
 
+def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
+    module = load_check()
+    findings = [
+        {
+            "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+            "severity": "high", "title": "Provider login rejected", "evidence": "private",
+        },
+        {
+            "id": "logs.signature.model_not_found", "profile": None, "status": "fail",
+            "severity": "high", "title": "Provider model not found", "evidence": "private",
+        },
+        {
+            "id": "profiles.inventory", "profile": None, "status": "unknown",
+            "severity": "medium", "title": "Profile inventory", "evidence": "private",
+        },
+        {
+            "id": "logs.scan", "profile": None, "status": "unknown",
+            "severity": "medium", "title": "Hermes log scan", "evidence": "private",
+        },
+    ]
+    findings.extend({
+        "id": "logs.signature.warning_{}".format(index), "profile": None, "status": "warn",
+        "severity": "medium", "title": "Warning {}".format(index), "evidence": "private",
+        "plain_action": "Review this warning.",
+    } for index in range(8))
+    report = {
+        "emh_version": "0.4.2", "targets": ["profile-1"], "mode": {"native": False},
+        "findings": findings,
+        "summary": {"counts": {"pass": 172, "warn": 8, "fail": 2, "unsupported": 0, "unknown": 2}},
+    }
+
+    rendered = module._render_human(report)
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 15
+    assert "Provider login rejected" in rendered
+    assert "Provider model not found" in rendered
+    assert "Profile roster could not be confirmed" in rendered
+    assert "Log scan coverage could not be confirmed" in rendered
+    assert lines.index("FAIL:") < lines.index("UNCHECKED (not confirmed healthy):") < lines.index("WARN:")
+    assert sum(line.startswith("- Warning ") for line in lines) == 4
+    assert "- +4 more warnings (use --verbose)" in lines
+    assert lines[-1] == "Details: run again with --verbose | Machine output: --json"
+
+
 def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())

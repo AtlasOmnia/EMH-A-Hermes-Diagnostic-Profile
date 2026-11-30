@@ -29,6 +29,23 @@ def test_documented_hermes_commands_and_flags_match_committed_snapshot():
     assert_contract(references, snapshot)
 
 
+def test_plain_signature_action_commands_match_the_hermes_cli_snapshot():
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    signatures = json.loads(
+        (ROOT / "skills/emh-triage/signatures/log_signatures.json").read_text(encoding="utf-8")
+    )["signatures"]
+    available = set(snapshot["command_paths"])
+    referenced = set()
+    for signature in signatures:
+        action = signature.get("plain_action", "").casefold()
+        for marker in ("with hermes ", "(hermes "):
+            if marker in action:
+                referenced.add(action.split(marker, 1)[1].rstrip(" .)"))
+
+    assert referenced
+    assert referenced <= available
+
+
 def test_contract_rejects_a_renamed_profile_command_fixture():
     snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     renamed = copy.deepcopy(snapshot)

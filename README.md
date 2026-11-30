@@ -58,11 +58,11 @@ EMH Check — 1 fail, 2 warnings, 1 unchecked (42 passed, 6 profiles)
 Let's stabilize this first.
 FAIL:
 - Provider login rejected → Check API keys with hermes auth list.
-WARN:
-- Provider login expiry (2 profiles) → Refresh expiring tokens; check with hermes auth list.
 UNCHECKED (not confirmed healthy):
 - Profile roster could not be confirmed → Run hermes profile list.
-Details: emh check --verbose | Machine output: --json
+WARN:
+- Provider login expiry (2 profiles) → Refresh expiring tokens; check with hermes auth list.
+Details: run again with --verbose | Machine output: --json
 ```
 
 Use `python skills/emh-triage/scripts/emh_check.py --all-profiles --verbose` for the full per-check table, or add `--json` for schema-versioned findings.

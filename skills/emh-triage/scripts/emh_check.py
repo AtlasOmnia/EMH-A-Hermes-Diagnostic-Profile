@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 sys.dont_write_bytecode = True
 
 from emh_redact import local_host_identifiers, redact
-from emh_logscan import scan_logs
+from emh_logscan import _load_signatures, scan_logs
 
 EMH_VERSION = "0.4.2"
 MAX_CAPTURE_BYTES = 64 * 1024
@@ -53,6 +53,7 @@ CHECK_IDS = (
 BASE_CAPABILITIES = ("profile list",)
 NATIVE_CAPABILITIES = ("doctor", "cron doctor")
 MAX_HUMAN_LINES = 15
+_LOG_SIGNATURE_ACTIONS: Optional[Dict[str, str]] = None
 
 PLAIN_CHECK_NAMES = {
     "hermes.executable": "Hermes CLI",
@@ -2285,18 +2286,24 @@ def _human_name(finding: Dict[str, object]) -> str:
 def _human_action(finding: Dict[str, object]) -> str:
     identifier = str(finding.get("id", ""))
     if identifier.startswith("logs.signature."):
-        signature = identifier.rsplit(".", 1)[-1]
-        if signature == "provider_auth_401":
-            return "Check API keys with hermes auth list."
-        if signature == "sqlite_io_error":
-            return "Preserve the database and WAL before recovery."
-        if signature.startswith("cron_"):
-            return "Inspect with hermes cron doctor."
-        if signature.startswith("gateway_"):
-            return "Review gateway credentials without sharing them."
-        if signature == "mcp_start_failure":
-            return "Review the configured server command."
-        return "Review the related component before changing anything."
+        signature_id = identifier.rsplit(".", 1)[-1]
+        action = finding.get("plain_action")
+        if not isinstance(action, str) or not action.strip():
+            global _LOG_SIGNATURE_ACTIONS
+            if _LOG_SIGNATURE_ACTIONS is None:
+                try:
+                    actions: Dict[str, str] = {}
+                    for signature in _load_signatures():
+                        registered_action = signature.get("plain_action")
+                        if isinstance(registered_action, str) and registered_action.strip():
+                            actions[str(signature["id"])] = registered_action
+                    _LOG_SIGNATURE_ACTIONS = actions
+                except Exception:
+                    _LOG_SIGNATURE_ACTIONS = {}
+            action = _LOG_SIGNATURE_ACTIONS.get(signature_id)
+        if isinstance(action, str) and action.strip():
+            return action
+        return "No verified plain action is available; use --verbose before acting."
     if identifier.startswith("native."):
         return "Use --native only after reviewing its network and write disclosure."
     return CHECK_ACTIONS.get(identifier, "Review the related component before changing anything.")
@@ -2407,17 +2414,20 @@ def _render_human(report: Dict[str, object]) -> str:
         "warn": "WARN:",
         "unchecked": "UNCHECKED (not confirmed healthy):",
     }
-    category_order = {"fail": 0, "warn": 1, "unchecked": 2}
+    category_order = {"fail": 0, "unchecked": 1, "warn": 2}
     ordered_groups = sorted(
         ((identifier, category, items)
          for (identifier, category), items in groups.items()),
         key=lambda group: (category_order[group[1]], _human_name(group[2][0]).casefold(), group[0]),
     )
+    required_groups = [group for group in ordered_groups if group[1] != "warn"]
+    warning_groups = [group for group in ordered_groups if group[1] == "warn"]
 
-    def compose(selected: Sequence[Tuple[str, str, List[Dict[str, object]]]],
-                omitted: bool = False) -> List[str]:
+    def compose(selected_warnings: Sequence[Tuple[str, str, List[Dict[str, object]]]]) -> List[str]:
+        selected = required_groups + list(selected_warnings)
+        omitted_count = sum(len(items) for _identifier, _category, items in warning_groups[len(selected_warnings):])
         lines = [summary_line, _persona_line(findings, pass_count)]
-        for category in ("fail", "warn", "unchecked"):
+        for category in ("fail", "unchecked", "warn"):
             matching = [group for group in selected if group[1] == category]
             if not matching:
                 continue
@@ -2432,18 +2442,16 @@ def _render_human(report: Dict[str, object]) -> str:
                 suffix = _group_count_suffix(identifier, items)
                 action = _human_action(items[0])
                 lines.append(_truncate_words("- {}{} → {}".format(name, suffix, action)))
-        if omitted:
-            lines.append("- Additional findings omitted; use --verbose for the full table.")
-        lines.append("Details: emh check --verbose | Machine output: --json")
+        if omitted_count:
+            lines.append("- +{} more warnings (use --verbose)".format(omitted_count))
+        lines.append("Details: run again with --verbose | Machine output: --json")
         return lines
 
-    lines = compose(ordered_groups)
-    if len(lines) > MAX_HUMAN_LINES:
-        for keep_count in range(len(ordered_groups) - 1, -1, -1):
-            lines = compose(ordered_groups[:keep_count], omitted=True)
-            if len(lines) <= MAX_HUMAN_LINES:
-                break
-    return "\n".join(lines)
+    for keep_count in range(len(warning_groups), -1, -1):
+        lines = compose(warning_groups[:keep_count])
+        if len(lines) <= MAX_HUMAN_LINES:
+            return "\n".join(lines)
+    return "\n".join(compose([]))
 
 
 def _print_console_text(text: str) -> None:
