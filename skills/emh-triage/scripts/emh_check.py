@@ -45,6 +45,7 @@ CHECK_IDS = (
     "cron.store_readable",
     "cron.job_health",
     "mcp.servers",
+    "memory.provider_ready",
     "auth.expiry",
     "state.db.presence",
     "state.db.wal",
@@ -68,6 +69,7 @@ PLAIN_CHECK_NAMES = {
     "cron.store_readable": "Scheduled-job file",
     "cron.job_health": "Scheduled job health",
     "mcp.servers": "MCP server commands",
+    "memory.provider_ready": "Memory provider not installed",
     "auth.expiry": "Provider login expiry",
     "state.db.presence": "State database file",
     "state.db.wal": "State database growth",
@@ -91,6 +93,7 @@ CHECK_ACTIONS = {
     "cron.store_readable": "Inspect with hermes cron doctor.",
     "cron.job_health": "Inspect with hermes cron doctor.",
     "mcp.servers": "Review configured server commands; endpoints were not contacted.",
+    "memory.provider_ready": "Install or reselect it: hermes memory setup.",
     "auth.expiry": "Refresh expiring tokens; check with hermes auth list.",
     "state.db.presence": "Confirm the selected Hermes home and database path.",
     "state.db.wal": "Back up before considering database cleanup.",
@@ -1391,6 +1394,147 @@ def _check_config_drift(homes, ids, private_ids, hosts):
                     evidence, command, private_ids, hosts)
 
 
+def _plugin_tree_has_files(path: Path, *, limit: int = 10000) -> Optional[bool]:
+    """Inspect a plugin directory without following symlinks or reading file contents."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if path.is_symlink() or not path.is_dir():
+        return None
+    pending = [path]
+    entries_seen = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    entries_seen += 1
+                    if entries_seen > limit:
+                        return None
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            return True
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                    except OSError:
+                        return None
+        except OSError:
+            return None
+    return False
+
+
+def _bundled_plugins_dir(executable: Optional[Path]) -> Optional[Path]:
+    """Resolve Hermes' bundled plugin directory from its documented environment or source root."""
+    override = os.environ.get("HERMES_BUNDLED_PLUGINS", "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        try:
+            info = candidate.lstat()
+            if candidate.is_symlink() or not candidate.is_dir():
+                return None
+            return candidate
+        except OSError:
+            return None
+    if executable is None:
+        return None
+    try:
+        resolved = executable.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    for candidate in (resolved.parent, *resolved.parents):
+        try:
+            if (candidate.is_dir() and not candidate.is_symlink()
+                    and (candidate / "hermes_cli").is_dir()
+                    and (candidate / "plugins").is_dir()
+                    and not (candidate / "plugins").is_symlink()):
+                return candidate / "plugins"
+        except OSError:
+            continue
+    return None
+
+
+def _bundled_memory_provider_present(plugins_dir: Path, provider: str) -> Optional[bool]:
+    path = plugins_dir / "memory" / provider / "__init__.py"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if path.is_symlink():
+        return None
+    return path.is_file()
+
+
+def _check_memory_provider_ready(home: Path, profile_id: str, executable: Optional[Path],
+                                 private_ids, hosts) -> Dict[str, object]:
+    command = ("stat", "config.yaml", "plugins")
+    config_path = home / "config.yaml"
+    try:
+        config_path.lstat()
+    except FileNotFoundError:
+        config = {}
+    except OSError:
+        config = None
+    else:
+        config = _load_config_for_drift(home)
+    if config is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider configuration could not be read safely.",
+                        command, private_ids, hosts)
+    memory = config.get("memory", {})
+    if memory is None:
+        memory = {}
+    if not isinstance(memory, dict):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider configuration has an unsupported shape.",
+                        command, private_ids, hosts)
+    provider = memory.get("provider", "")
+    if provider is None:
+        provider = ""
+    if not isinstance(provider, str):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider selection is not a text name.",
+                        command, private_ids, hosts)
+    provider = provider.strip()
+    if not provider or provider.casefold() == "builtin":
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Built-in memory is selected.",
+                        command, private_ids, hosts)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", provider):
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Provider selection is not a filesystem plugin name.",
+                        command, private_ids, hosts)
+
+    home_install = _plugin_tree_has_files(home / "plugins" / provider)
+    if home_install is True:
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Memory provider files are present in this profile.",
+                        command, private_ids, hosts)
+    plugins_dir = _bundled_plugins_dir(executable)
+    if plugins_dir is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Hermes bundled plugin location could not be resolved.",
+                        command, private_ids, hosts)
+    bundled_install = _bundled_memory_provider_present(plugins_dir, provider)
+    if bundled_install is True:
+        return _finding("memory.provider_ready", profile_id, "pass", "info",
+                        "Memory provider readiness", "Memory provider entry point is present in the bundled files.",
+                        command, private_ids, hosts)
+    if home_install is None or bundled_install is None:
+        return _finding("memory.provider_ready", profile_id, "unknown", "info",
+                        "Memory provider readiness", "Memory provider installation metadata could not be checked safely.",
+                        command, private_ids, hosts)
+    return _finding("memory.provider_ready", profile_id, "warn", "low",
+                    "Memory provider readiness", "Memory provider not installed.",
+                    command, private_ids, hosts)
+
+
 def _read_json_bounded(path: Path, limit: int = 1024 * 1024):
     try:
         info = path.lstat()
@@ -2183,6 +2327,8 @@ def _make_report(args: argparse.Namespace) -> Tuple[Dict[str, object], int]:
             findings.append(_check_auth_expiry(home, profile_id, private_ids, hosts))
         if "state.db.wal" in selected:
             findings.append(_check_state_db_wal(home, profile_id, private_ids, hosts))
+        if "memory.provider_ready" in selected:
+            findings.append(_check_memory_provider_ready(home, profile_id, executable, private_ids, hosts))
 
         if args.native:
             for native_path in NATIVE_CAPABILITIES:

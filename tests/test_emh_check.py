@@ -1389,6 +1389,82 @@ def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
     assert lines[-1] == "Details: run again with --verbose | Machine output: --json"
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("builtin", "pass"),
+        ("bundled", "pass"),
+        ("empty-bundled", "warn"),
+        ("home-plugin", "pass"),
+        ("unresolved-install", "unknown"),
+        ("entry-point", "unknown"),
+        ("unreadable-config", "unknown"),
+    ],
+)
+def test_memory_provider_ready_checks_presence_without_exposing_config_or_mutating_trees(
+        tmp_path, scenario, expected):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    bundled = tmp_path / "hermes-install" / "plugins"
+    bundled.mkdir(parents=True)
+    provider = {
+        "builtin": "",
+        "bundled": "retaindb",
+        "empty-bundled": "honcho",
+        "home-plugin": "local-memory",
+        "unresolved-install": "not-installed",
+        "entry-point": "vendor:MemoryProvider",
+        "unreadable-config": "secret-provider",
+    }[scenario]
+    if scenario == "unreadable-config":
+        (home / "config.yaml").write_text(
+            "memory: [PRIVATE_CONFIG_CANARY\n", encoding="utf-8")
+    else:
+        (home / "config.yaml").write_text(
+            "memory:\n  provider: {!r}\n".format(provider), encoding="utf-8")
+    if scenario in ("bundled", "empty-bundled"):
+        provider_dir = bundled / "memory" / provider
+        provider_dir.mkdir(parents=True)
+        if scenario == "bundled":
+            (provider_dir / "__init__.py").write_text("PRIVATE_PLUGIN_CANARY\n", encoding="utf-8")
+    if scenario == "home-plugin":
+        plugin_dir = home / "plugins" / provider
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "plugin.yaml").write_text("PRIVATE_PLUGIN_CANARY\n", encoding="utf-8")
+    extra_env = {"HERMES_BUNDLED_PLUGINS": str(bundled) if scenario in
+                 ("bundled", "empty-bundled") else ""}
+    before_home = factory.tree_fingerprint(home)
+    before_bundled = factory.tree_fingerprint(bundled)
+
+    result = run_check(
+        tmp_path, home, executable, "--checks", "memory.provider_ready", "--json",
+        extra_env=extra_env,
+    )
+    human = None
+    if scenario == "empty-bundled":
+        human = run_check(
+            tmp_path, home, executable, "--checks", "memory.provider_ready",
+            extra_env=extra_env,
+        )
+
+    after_home = factory.tree_fingerprint(home)
+    after_bundled = factory.tree_fingerprint(bundled)
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.provider_ready")
+    assert finding["status"] == expected
+    assert finding["profile"] == "profile-1"
+    assert "PRIVATE_CONFIG_CANARY" not in finding["evidence"]
+    assert "PRIVATE_PLUGIN_CANARY" not in finding["evidence"]
+    assert str(tmp_path) not in finding["evidence"]
+    if human is not None:
+        assert human.returncode == 0, human.stderr
+        assert "Memory provider not installed (1 profile) → Install or reselect it: hermes memory setup." in human.stdout
+    assert before_home == after_home
+    assert before_bundled == after_bundled
+
+
 def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     factory = load_factory()
     home = factory.build_home(tmp_path / "home", profile_names=())
