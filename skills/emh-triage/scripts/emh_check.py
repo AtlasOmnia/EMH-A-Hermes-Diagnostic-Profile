@@ -2446,6 +2446,21 @@ def _render_human(report: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def _print_console_text(text: str) -> None:
+    """Print output, using an ASCII arrow when the active console cannot encode it."""
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        try:
+            text.encode(encoding)
+        except (LookupError, UnicodeEncodeError):
+            text = text.replace(" → ", " -> ")
+            try:
+                text.encode(encoding)
+            except (LookupError, UnicodeEncodeError):
+                text = text.encode(encoding, errors="replace").decode(encoding)
+    sys.stdout.write(text + "\n")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
@@ -2493,7 +2508,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("Disclosure: --native runs hermes doctor and hermes cron doctor; these may make network calls and a transient write.", file=sys.stderr)
         print(json.dumps(report, indent=2))
     else:
-        print(_render_table(report) if args.verbose else _render_human(report))
+        if args.verbose:
+            print(_render_table(report))
+        else:
+            _print_console_text(_render_human(report))
     return exit_code
 
 

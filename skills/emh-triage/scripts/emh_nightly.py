@@ -14,7 +14,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
 
-from emh_check import _group_count_suffix, _human_action, _human_category, _human_name, _persona_line, _truncate_words
+from emh_check import (
+    _group_count_suffix, _human_action, _human_category, _human_name,
+    _persona_line, _print_console_text, _truncate_words,
+)
 
 
 SCHEMA_VERSION = 1
@@ -349,7 +352,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("EMH nightly runner error: " + type(exc).__name__, file=sys.stderr)
         return 1
     if digest:
-        print(digest)
+        _print_console_text(digest)
     return 0
 
 

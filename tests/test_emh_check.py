@@ -156,7 +156,8 @@ def test_run_bounded_forces_utf8_python_io_without_mutating_input_env(monkeypatc
     assert supplied_env == original_env
 
 
-def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True):
+def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True,
+              extra_env=None, encoding=None):
     factory = load_factory()
     guard = factory.write_network_guard(tmp_path / "network-guard") if network_guard else None
     pythonpath = str(guard) if guard else ""
@@ -168,6 +169,8 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": pythonpath,
     }
+    if extra_env:
+        env.update(extra_env)
     if not bytecode:
         env.pop("PYTHONDONTWRITEBYTECODE", None)
     result = subprocess.run(
@@ -176,6 +179,7 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         env=env,
         capture_output=True,
         text=True,
+        encoding=encoding,
         timeout=45,
         check=False,
     )
@@ -1257,6 +1261,26 @@ def test_default_human_output_is_compact_private_and_uses_serious_doctor_voice(t
     assert result.stdout.count("Let's stabilize this first.") + result.stdout.count(
         "Priority one: this needs attention."
     ) == 1
+
+
+def test_default_human_output_falls_back_when_console_cannot_encode_arrow(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    logs = home / "logs"
+    logs.mkdir()
+    (logs / "gateway.log").write_text(
+        "provider returned HTTP 401 Unauthorized\\n", encoding="utf-8"
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(
+        tmp_path, home, executable, "--all-profiles",
+        extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252",
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "Provider login rejected -> Check API keys with hermes auth list." in result.stdout
+    assert "UnicodeEncodeError" not in result.stderr
 
 
 def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():

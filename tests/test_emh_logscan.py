@@ -92,7 +92,7 @@ def parse_scan_summary(findings):
     return json.loads(summary["evidence"])
 
 
-def run_nightly(home, state_dir, extra_env=None):
+def run_nightly(home, state_dir, extra_env=None, encoding="utf-8"):
     env = dict(os.environ)
     env.update({"HERMES_HOME": str(home), "HOME": str(home.parent), "PYTHONDONTWRITEBYTECODE": "1"})
     env.pop("HERMES_PROFILE", None)
@@ -100,7 +100,7 @@ def run_nightly(home, state_dir, extra_env=None):
         env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-B", str(NIGHTLY), "--state-dir", str(state_dir)],
-        cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
+        cwd=str(ROOT), env=env, text=True, encoding=encoding, errors="replace",
         capture_output=True, timeout=60,
     )
 
@@ -582,6 +582,29 @@ def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_stat
     assert "logs.signature.mcp_start_failure" not in resolved.stdout
     assert len(resolved.stdout.splitlines()) <= 8
     assert tree_fingerprint(tmp_path, excluded=(state,)) == after_remove
+
+
+def test_nightly_digest_falls_back_when_console_cannot_encode_arrow(tmp_path):
+    home = tmp_path / "home"
+    logs = home / "logs"
+    logs.mkdir(parents=True)
+    (home / "state.db").write_bytes(b"")
+    state = tmp_path / "state"
+
+    healthy = run_nightly(
+        home, state, extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252"
+    )
+    assert healthy.returncode == 0, healthy.stderr
+    assert healthy.stdout == ""
+
+    (logs / "gateway.log").write_text("MCP server failed to start\\n", encoding="utf-8")
+    changed = run_nightly(
+        home, state, extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252"
+    )
+
+    assert changed.returncode == 0, changed.stderr
+    assert "[FAIL] MCP server failed to start -> Review the configured server command." in changed.stdout
+    assert "UnicodeEncodeError" not in changed.stderr
 
 
 def test_nightly_does_not_overwrite_snapshot_after_runner_error(tmp_path, monkeypatch, capsys):
