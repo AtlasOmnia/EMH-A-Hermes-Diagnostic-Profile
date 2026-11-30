@@ -10,7 +10,7 @@ EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or a
 
 For a plain-language introduction, see the [user guide](docs/user-guide.md).
 
-Distribution version: `0.4.1`.
+Distribution version: `0.4.2`.
 
 ## What EMH does
 
