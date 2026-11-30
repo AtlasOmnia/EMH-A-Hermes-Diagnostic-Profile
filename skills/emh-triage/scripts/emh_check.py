@@ -111,6 +111,18 @@ CHECK_ACTIONS = {
     "runner.error": "Retry with a narrower read-only scope.",
 }
 
+# Problem-shaped titles read badly as "X could not be confirmed"; use neutral names.
+PLAIN_UNKNOWN_NAMES = {
+    "memory.provider_ready": "Memory provider",
+    "memory.builtin_capacity": "Built-in memory size",
+    "plugins.disabled_by_update": "Plugin update state",
+    "hermes.update_available": "Hermes update status",
+}
+UNKNOWN_CHECK_ACTIONS = {
+    "memory.provider_ready": "Confirm with hermes memory status.",
+    "hermes.update_available": "Check with hermes --version.",
+}
+
 HEALTHY_PERSONA_LINES = (
     "All vitals normal. I'll be in sickbay if you invent a new crisis.",
     "Nothing broken. Almost disappointing.",
@@ -1467,7 +1479,24 @@ def _plugin_tree_has_files(path: Path, *, limit: int = 10000) -> Optional[bool]:
         return False
     except OSError:
         return None
-    if path.is_symlink() or not path.is_dir():
+    if path.is_symlink():
+        # Hermes loads symlinked plugin folders (e.g. a provider linked from its own venv).
+        # Follow only far enough to confirm a regular entry-point file exists; read nothing.
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if not target.is_dir():
+            return None
+        for marker in ("__init__.py", "plugin.yaml"):
+            candidate = target / marker
+            try:
+                if not candidate.is_symlink() and candidate.is_file():
+                    return True
+            except OSError:
+                return None
+        return None
+    if not path.is_dir():
         return None
     pending = [path]
     entries_seen = 0
@@ -2847,11 +2876,13 @@ def _render_human(report: Dict[str, object]) -> str:
                 status = str(items[0].get("status", "unknown"))
                 name = _human_name(items[0])
                 if status == "unknown":
-                    name += " could not be confirmed"
+                    name = PLAIN_UNKNOWN_NAMES.get(identifier, name) + " could not be confirmed"
                 elif status == "unsupported":
                     name += " is unavailable"
                 suffix = _group_count_suffix(identifier, items)
                 action = _human_action(items[0])
+                if status == "unknown" and identifier in UNKNOWN_CHECK_ACTIONS:
+                    action = UNKNOWN_CHECK_ACTIONS[identifier]
                 lines.append(_truncate_words("- {}{} → {}".format(name, suffix, action)))
         if omitted_count:
             lines.append("- +{} more warnings (use --verbose)".format(omitted_count))

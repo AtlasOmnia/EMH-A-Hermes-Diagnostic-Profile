@@ -17,6 +17,11 @@ FACTORY = ROOT / "tests/fixtures/homes/factory.py"
 PROFILE_LISTING_FIXTURE = ROOT / "tests/fixtures/profile-listing-short-rows.txt"
 
 
+
+def _arrows(text):
+    """Legacy Windows consoles render the compact arrow as ASCII '->'."""
+    return text.replace(" -> ", " → ")
+
 def load_factory():
     import importlib.util
     spec = importlib.util.spec_from_file_location("emh_home_factory", FACTORY)
@@ -262,7 +267,7 @@ def test_hermes_update_available_reuses_one_version_probe_and_shows_backup_advic
 
     compact = run_check(tmp_path, home, executable, "--checks", "hermes.update_available")
     assert compact.returncode == 0, compact.stderr
-    assert "Hermes update available → Back up first, then update: hermes update --backup" in compact.stdout
+    assert "Hermes update available → Back up first, then update: hermes update --backup" in _arrows(compact.stdout)
 
 
 def test_hermes_update_status_is_unknown_when_execution_is_skipped_or_fails(tmp_path):
@@ -982,7 +987,7 @@ def test_cron_job_health_warns_for_an_old_queued_record_without_opening_delivery
     compact = run_check(tmp_path, home, executable, "--checks", "cron.job_health")
     assert compact.returncode == 0, compact.stderr
     assert "- Scheduled message record still queued (1 jobs)" in compact.stdout
-    assert "→ The message may have arrived; check with hermes cron list" in compact.stdout
+    assert "→ The message may have arrived; check with hermes cron list" in _arrows(compact.stdout)
     assert "queued delivery records" not in compact.stdout
 
 
@@ -1614,7 +1619,7 @@ def test_memory_provider_ready_checks_presence_without_exposing_config_or_mutati
     assert str(tmp_path) not in finding["evidence"]
     if human is not None:
         assert human.returncode == 0, human.stderr
-        assert "Memory provider not installed (1 profile) → Install or reselect it: hermes memory setup." in human.stdout
+        assert "Memory provider not installed (1 profile) → Install or reselect it: hermes memory setup." in _arrows(human.stdout)
     assert before_home == after_home
     assert before_bundled == after_bundled
 
@@ -1675,7 +1680,7 @@ def test_memory_builtin_capacity_uses_character_counts_without_exposing_content_
         assert "agent memory: 4 of 4 chars" in finding["evidence"]
         assert "user profile: 1 of 1 chars" in finding["evidence"]
         human = run_check(tmp_path, home, executable, "--checks", "memory.builtin_capacity")
-        assert "Built-in memory is full (1 profile) → Trim or consolidate old entries." in human.stdout
+        assert "Built-in memory is full (1 profile) → Trim or consolidate old entries." in _arrows(human.stdout)
 
 
 @pytest.mark.parametrize(
@@ -1724,7 +1729,7 @@ def test_plugins_disabled_by_update_uses_disabled_intersection_without_exposing_
         human = run_check(
             tmp_path, home, executable, "--all-profiles", "--checks", "plugins.disabled_by_update",
         )
-        assert "Plugin turned off by an update (1 profile) → Re-enable with hermes plugins enable <name>." in human.stdout
+        assert "Plugin turned off by an update (1 profile) → Re-enable with hermes plugins enable <name>." in _arrows(human.stdout)
 
 
 def test_new_memory_and_plugin_unknown_findings_fit_default_output_budget(tmp_path):
@@ -1757,3 +1762,43 @@ def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
     assert set(report) == {"schema_version", "emh_version", "hermes", "targets", "mode", "findings", "summary"}
     assert verbose_result.stdout == load_check()._render_table(report) + "\n"
     assert "PROFILE     CHECK                     STATUS       EVIDENCE" in verbose_result.stdout
+
+
+def test_memory_provider_ready_accepts_symlinked_plugin_folder_with_entry_point(tmp_path):
+    # Hermes loads plugin folders that are symlinks (e.g. a provider linked from its own venv).
+    if os.name == "nt":
+        pytest.skip("symlink creation needs privileges on Windows")
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    target = tmp_path / "venv-site" / "provider_pkg"
+    target.mkdir(parents=True)
+    (target / "__init__.py").write_text("ENTRY_BODY_CANARY_9Z\n", encoding="utf-8")
+    (home / "plugins").mkdir(exist_ok=True)
+    (home / "plugins" / "linked-memory").symlink_to(target, target_is_directory=True)
+    (home / "config.yaml").write_text("memory:\n  provider: 'linked-memory'\n", encoding="utf-8")
+    before = factory.tree_fingerprint(target)
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.provider_ready", "--json",
+                       extra_env={"HERMES_BUNDLED_PLUGINS": ""})
+
+    assert result.returncode == 0, result.stderr
+    finding = next(item for item in json.loads(result.stdout)["findings"]
+                   if item["id"] == "memory.provider_ready")
+    assert finding["status"] == "pass"
+    assert "ENTRY_BODY_CANARY_9Z" not in result.stdout
+    assert factory.tree_fingerprint(target) == before
+
+
+def test_unknown_memory_provider_uses_neutral_wording_in_compact_output(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+    (home / "config.yaml").write_text("memory:\n  provider: 'vendor:MemoryProvider'\n", encoding="utf-8")
+
+    result = run_check(tmp_path, home, executable, "--checks", "memory.provider_ready",
+                       extra_env={"HERMES_BUNDLED_PLUGINS": ""})
+
+    assert "Memory provider could not be confirmed" in result.stdout
+    assert "not installed could not be confirmed" not in result.stdout
+    assert "hermes memory status" in result.stdout
