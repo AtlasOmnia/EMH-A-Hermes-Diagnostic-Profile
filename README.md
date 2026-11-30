@@ -10,7 +10,7 @@ EMH is unofficial and fan-inspired, unaffiliated with Star Trek, Paramount, or a
 
 For a plain-language introduction, see the [user guide](docs/user-guide.md).
 
-Distribution version: `0.4.2`.
+Distribution version: `0.5.0`.
 
 ## What EMH does
 
@@ -18,6 +18,12 @@ Distribution version: `0.4.2`.
 - **Watches** — The optional no-agent nightly watch compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings without a model call.
 - **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
 - **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
+
+## What's new in 0.5
+
+- Ask EMH everyday questions: it now answers the most common Hermes setup, memory, provider, chat-app, schedule, plugin, and MCP questions in plain English before starting a full diagnosis.
+- New checks: memory provider installed, built-in memory full, plugins turned off by an update, Hermes update available, and scheduled messages stuck in the queue.
+- `emh_check.py` reads files only, but it runs `hermes --version`, which may do Hermes's own daily update lookup. Add `--no-hermes-exec` for a strictly offline run.
 
 ## What's new in 0.4
 

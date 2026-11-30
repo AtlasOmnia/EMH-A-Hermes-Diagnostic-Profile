@@ -2,6 +2,17 @@
 
 These are the public weekly release notes for EMH. The newest entries are public release notes for the current candidate. New work is collected under `Unreleased`; at the weekly cut, move completed entries into the next dated version heading. This history is preserved, and a release-note entry does not itself publish, install, or activate anything.
 
+## 0.5.0 — 2026-11-30
+
+### Added
+
+- Added plain-English common questions to the owning skills (setup, updates and backups, models and providers, memory, chat apps and schedules, profiles, plugins, skills, and MCP), drawn from six months of community help threads and Hermes issues and checked against the installed Hermes. EMH checks them before starting a full diagnosis.
+- Added read-only checks: memory provider readiness, built-in memory capacity, plugins turned off by an update, Hermes update availability, and stale queued scheduled-message records. Model-calling scheduled jobs are reported as evidence only.
+
+### Changed
+
+- Documented that `emh_check.py` reads files only but runs `hermes --version`, which may perform Hermes's own daily update lookup and refresh its update cache; `--no-hermes-exec` gives a strictly offline, no-write run.
+
 ## 0.4.2 — 2026-11-29
 
 ### Changed
