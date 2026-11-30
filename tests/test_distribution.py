@@ -164,44 +164,54 @@ def test_required_portable_skills_and_references_exist():
         assert path.is_file(), f"required distribution content is missing: {path.relative_to(ROOT)}"
 
 
-def test_shared_response_reference_preserves_concise_order_and_safety_proof():
+def test_shared_response_reference_preserves_compact_template_and_safety_proof():
     reference = (ROOT / RESPONSE_REFERENCE).read_text(encoding="utf-8")
-    headings = [
-        "## What I found",
-        "## What it means",
-        "## Safest next step",
-        "## Permission needed: Yes/No",
-        "## Technical details",
-    ]
-    positions = [reference.index(heading) for heading in headings]
+    fields = ["Diagnosis:", "Why:", "Next step:", "Need your OK?"]
+    positions = [reference.index(field) for field in fields]
     assert positions == sorted(positions)
     for phrase in (
-        "evidence labels",
-        "citations",
-        "commands and exit status",
-        "version/profile scope",
-        "stage classification",
-        "IDs, timestamps, and errors",
-        "uncertainty and falsification",
-        "redacted escalation support data",
-        "never hidden below details",
+        "plain Markdown",
+        "one evidence tag",
+        "commands, versions, falsifier",
+        "redacted support packet",
+        "inline",
+        "risk warning is never hidden",
+        "fix_plan",
+        "requires_approval: true",
         "exact, target-specific, and just-in-time",
         "raw secrets",
         "raw logs",
         "private identifiers",
-        "calm and non-blaming",
-        "corrective quips",
+        "redacted escalation packet",
+        "Observed",
+        "Reproduced",
+        "Confirmed in installed source",
+        "Officially documented",
+        "Known upstream fix",
+        "Hypothesis",
     ):
         assert phrase.lower() in reference.lower()
-    for template in (
-        "Intake",
-        "Check in progress",
-        "Diagnosis found",
-        "More evidence needed",
-        "Approval request",
-        "Escalation/support packet",
+    assert "Ask for details for commands, versions, falsifier, or a redacted support packet." in reference
+    assert "## Technical details" not in reference
+    for old_template in (
+        "### Intake",
+        "### Check in progress",
+        "### Diagnosis found",
+        "### More evidence needed",
+        "### Approval request",
+        "### Escalation/support packet",
     ):
-        assert template in reference
+        assert old_template not in reference
+
+
+def test_six_skills_point_to_the_compact_response_contract():
+    for relative in REQUIRED_SKILLS.values():
+        skill = (ROOT / relative).read_text(encoding="utf-8")
+        response_section = skill.split("## Response presentation", 1)[1].split("\n## ", 1)[0]
+        assert "response-templates.md" in response_section
+        assert "compact plain-Markdown format" in response_section
+        assert "domain workflow, evidence labels, and safety/approval rules" in response_section
+        assert "Technical details" not in response_section
 
 
 def test_soul_makes_concise_presentation_canonical_and_case_structure_internal():

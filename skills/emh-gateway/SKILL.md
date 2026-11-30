@@ -96,4 +96,4 @@ Include installed version of Hermes, platform/service identity, profile scope, b
 
 ## Response presentation
 
-Use `../emh-triage/references/response-templates.md`. Keep delivery certainty and permission status explicit; never conceal a live-message risk in technical details.
+Use `../emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; keep delivery certainty explicit and put live-message risks inline.

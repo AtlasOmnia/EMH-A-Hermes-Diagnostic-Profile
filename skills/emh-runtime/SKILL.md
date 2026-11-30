@@ -99,4 +99,4 @@ Include installed version of Hermes, platform and execution backend, exact repro
 
 ## Response presentation
 
-Use `../emh-triage/references/response-templates.md`. Keep the provider/runtime distinction and uncertainty available in Technical details; do not turn a diagnostic reference into an implementation recipe.
+Use `../emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; keep the provider/runtime distinction and uncertainty clear.

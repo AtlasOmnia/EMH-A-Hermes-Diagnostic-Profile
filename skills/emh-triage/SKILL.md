@@ -115,4 +115,4 @@ Include installed version of Hermes, platform/execution scope, reproduction and 
 
 ## Response presentation
 
-Use `skills/emh-triage/references/response-templates.md` for every normal answer. Keep the concise response order, with technical proof available without burying risk.
+Use `skills/emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; keep unknown findings explicitly unconfirmed and offer details on request.
