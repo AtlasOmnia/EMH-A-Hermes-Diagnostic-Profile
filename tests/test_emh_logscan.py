@@ -92,7 +92,7 @@ def parse_scan_summary(findings):
     return json.loads(summary["evidence"])
 
 
-def run_nightly(home, state_dir, extra_env=None):
+def run_nightly(home, state_dir, extra_env=None, encoding="utf-8"):
     env = dict(os.environ)
     env.update({"HERMES_HOME": str(home), "HOME": str(home.parent), "PYTHONDONTWRITEBYTECODE": "1"})
     env.pop("HERMES_PROFILE", None)
@@ -100,7 +100,7 @@ def run_nightly(home, state_dir, extra_env=None):
         env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-B", str(NIGHTLY), "--state-dir", str(state_dir)],
-        cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
+        cwd=str(ROOT), env=env, text=True, encoding=encoding, errors="replace",
         capture_output=True, timeout=60,
     )
 
@@ -136,6 +136,31 @@ def test_registry_is_schema_versioned_and_cites_relative_upstream_sources():
         assert ".." not in Path(item["source"]).parts
         assert "\\" not in item["source"]
         assert item["fix_plan"] is None or item["fix_plan"].get("requires_approval") is True
+
+
+def test_every_signature_has_a_specific_plain_action_used_by_compact_output(tmp_path):
+    signatures = signature_by_id()
+    logs = tmp_path / "home" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "agent.log").write_text(
+        "\n".join(positive for positive, _negative in SIGNATURE_CASES.values()) + "\n",
+        encoding="utf-8",
+    )
+
+    scanner = load_scanner()
+    findings = scanner.scan_logs([(tmp_path / "home", "profile-1")], since_days=7)
+    by_id = {finding["id"]: finding for finding in findings}
+    checker = load_module("emh_check_plain_actions", SCRIPT_DIR / "emh_check.py")
+    generic = "Review the related component before changing anything."
+
+    assert len(signatures) == len(SIGNATURE_CASES)
+    for signature_id, signature in signatures.items():
+        finding = by_id["logs.signature." + signature_id]
+        action = signature["plain_action"]
+        assert isinstance(action, str) and action.strip()
+        assert "\n" not in action and "\r" not in action
+        assert checker._human_action(finding) == action
+        assert action != generic
 
 
 def test_every_signature_has_positive_and_near_miss_negative_cases():
@@ -428,7 +453,7 @@ def test_nightly_reports_new_worsened_and_resolved_status_transitions_only():
 
 
 
-def test_nightly_preserves_static_check_title_for_common_word_profile():
+def test_nightly_uses_plain_check_names_without_private_evidence():
     nightly = load_nightly()
     finding = {
         "id": "cron.job_health",
@@ -438,11 +463,115 @@ def test_nightly_preserves_static_check_title_for_common_word_profile():
         "evidence": "auth.json present",
     }
 
-    rendered = nightly._render_item("WORSENED", finding, [("health", "[REDACTED_PROFILE]")], ())
+    rendered = nightly._render_item("WORSENED", finding, [], ())
 
-    assert "Cron job health" in rendered
-    assert "auth.json present" in rendered
+    assert "Scheduled job health" in rendered
+    assert "[FAIL]" in rendered
+    assert "cron.job_health" not in rendered
+    assert "auth.json present" not in rendered
+    assert "{" not in rendered and "}" not in rendered
 
+
+def test_nightly_digest_is_bounded_plain_and_keeps_unknown_unhealthy_and_voice():
+    nightly = load_nightly()
+    failed = {
+        "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+        "severity": "high", "title": "Provider authentication rejected",
+        "evidence": '{"count":1,"samples":["NIGHTLY_RAW_SAMPLE"]}',
+    }
+    warning_a = {
+        "id": "auth.expiry", "profile": "profile-1", "status": "warn",
+        "severity": "medium", "title": "Auth expiry", "evidence": "private provider detail",
+    }
+    warning_b = {**warning_a, "profile": "profile-2"}
+    unknown = {
+        "id": "logs.scan", "profile": None, "status": "unknown", "severity": "medium",
+        "title": "Hermes log scan", "evidence": '{"skipped_files":77}',
+    }
+    resolved = {
+        "id": "cron.job_health", "profile": "profile-3", "status": "pass",
+        "severity": "info", "title": "Cron job health", "evidence": "resolved detail",
+    }
+
+    rendered = nightly._digest([failed, warning_a, warning_b], [unknown], [resolved])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "[FAIL] Provider login rejected" in rendered
+    assert "[WARN] Provider login expiry (2 profiles)" in rendered
+    assert "Log scan coverage could not be confirmed" in rendered
+    assert "not confirmed healthy" in rendered
+    assert "[OK] Scheduled job health (1 profile) — resolved" in rendered
+    assert "Let's stabilize this first." in lines or "Priority one: this needs attention." in lines
+    assert rendered.count("Let's stabilize this first.") + rendered.count(
+        "Priority one: this needs attention."
+    ) == 1
+    assert "NIGHTLY_RAW_SAMPLE" not in rendered
+    assert "private provider detail" not in rendered
+    assert "{" not in rendered and "}" not in rendered
+    assert "logs.signature." not in rendered
+    assert "cron.job_health" not in rendered
+    assert "profiles." not in rendered
+    assert not any("Log scan coverage is healthy" in line for line in lines)
+
+
+def test_nightly_warn_digest_uses_one_light_line_and_verbose_details_footer():
+    nightly = load_nightly()
+    warning = {
+        "id": "cron.job_health", "profile": "profile-1", "status": "warn",
+        "severity": "medium", "title": "Cron job health", "evidence": "private detail",
+    }
+
+    rendered = nightly._digest([warning], [], [])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "Minor flare-up, nothing fatal." in lines or "Nothing terminal, just a few loose bandages." in lines
+    assert rendered.count("Minor flare-up, nothing fatal.") + rendered.count(
+        "Nothing terminal, just a few loose bandages."
+    ) == 1
+    assert "Details: run emh_check.py --verbose" in rendered
+    assert "private detail" not in rendered
+
+
+
+
+def test_nightly_keeps_fail_and_unchecked_and_counts_omitted_changes():
+    nightly = load_nightly()
+    failed = {
+        "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+        "severity": "high", "title": "Provider login rejected", "evidence": "private",
+    }
+    unknown = {
+        "id": "logs.scan", "profile": None, "status": "unknown", "severity": "medium",
+        "title": "Hermes log scan", "evidence": "private",
+    }
+    warning_ids = (
+        "provider_forbidden_403", "web_fetch_forbidden", "provider_rate_limit_429",
+        "provider_quota_exhausted", "context_length_exceeded", "tool_timeout",
+        "delegation_failure", "mcp_start_failure", "mcp_connection_closed",
+    )
+    warnings = [{
+        "id": "logs.signature." + signature_id, "profile": None, "status": "warn",
+        "severity": "medium", "title": "Warning {}".format(index), "evidence": "private",
+        "plain_action": "Review this warning.",
+    } for index, signature_id in enumerate(warning_ids)]
+
+    rendered = nightly._digest([failed] + warnings, [unknown], [])
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 8
+    assert "[FAIL] Provider login rejected" in rendered
+    assert "[UNCHECKED] Log scan coverage could not be confirmed" in rendered
+    fail_index = next(index for index, line in enumerate(lines) if "[FAIL] Provider login rejected" in line)
+    unchecked_index = next(
+        index for index, line in enumerate(lines)
+        if "[UNCHECKED] Log scan coverage could not be confirmed" in line
+    )
+    assert fail_index < unchecked_index
+    assert sum("[WARN] Warning " in line for line in lines) == 1
+    assert "- +8 more changes" in lines
+    assert lines[-1] == "Details: run emh_check.py --verbose"
 
 
 def test_nightly_is_silent_when_healthy_and_when_snapshot_is_unchanged(tmp_path):
@@ -474,19 +603,24 @@ def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_stat
     log_path = logs / "gateway.log"
     fixture_value = "sk-proj-" + "abcdefghijklmnopQRST"
     fixture_marker = "«redacted:" + fixture_value + "»"
+    private_sample = "NIGHTLY_PRIVATE_LOG_SAMPLE"
     log_path.write_text(
         "MCP server failed to start " + "to" + "ken" + "=" + fixture_marker
-        + " host=nightly-host.example.com\n",
+        + " " + private_sample + " host=nightly-host.example.com\n",
         encoding="utf-8",
     )
     before = tree_fingerprint(tmp_path, excluded=(state,))
     introduced = run_nightly(home, state)
     assert introduced.returncode == 0, introduced.stderr
     assert introduced.stdout
-    assert "logs.signature.mcp_start_failure" in introduced.stdout
+    assert "[FAIL] MCP server failed to start" in introduced.stdout
+    assert "logs.signature.mcp_start_failure" not in introduced.stdout
     assert "nightly-host" not in introduced.stdout
     assert fixture_value not in introduced.stdout
-    assert len(introduced.stdout.splitlines()) <= 40
+    assert private_sample not in introduced.stdout
+    assert "{" not in introduced.stdout and "}" not in introduced.stdout
+    assert "logs.signature." not in introduced.stdout
+    assert len(introduced.stdout.splitlines()) <= 8
     assert tree_fingerprint(tmp_path, excluded=(state,)) == before
 
     unchanged = run_nightly(home, state)
@@ -506,10 +640,34 @@ def test_nightly_reports_new_worsened_and_resolved_findings_and_only_writes_stat
     after_remove = tree_fingerprint(tmp_path, excluded=(state,))
     resolved = run_nightly(home, state)
     assert resolved.returncode == 0, resolved.stderr
-    assert "Resolved" in resolved.stdout
-    assert "logs.signature.mcp_start_failure" in resolved.stdout
-    assert len(resolved.stdout.splitlines()) <= 40
+    assert "Resolved:" in resolved.stdout
+    assert "[OK] MCP server failed to start" in resolved.stdout
+    assert "logs.signature.mcp_start_failure" not in resolved.stdout
+    assert len(resolved.stdout.splitlines()) <= 8
     assert tree_fingerprint(tmp_path, excluded=(state,)) == after_remove
+
+
+def test_nightly_digest_falls_back_when_console_cannot_encode_arrow(tmp_path):
+    home = tmp_path / "home"
+    logs = home / "logs"
+    logs.mkdir(parents=True)
+    (home / "state.db").write_bytes(b"")
+    state = tmp_path / "state"
+
+    healthy = run_nightly(
+        home, state, extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252"
+    )
+    assert healthy.returncode == 0, healthy.stderr
+    assert healthy.stdout == ""
+
+    (logs / "gateway.log").write_text("MCP server failed to start\\n", encoding="utf-8")
+    changed = run_nightly(
+        home, state, extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252"
+    )
+
+    assert changed.returncode == 0, changed.stderr
+    assert "[FAIL] MCP server failed to start -> Check the configured MCP server command and its startup requirements." in changed.stdout
+    assert "UnicodeEncodeError" not in changed.stderr
 
 
 def test_nightly_does_not_overwrite_snapshot_after_runner_error(tmp_path, monkeypatch, capsys):
@@ -579,7 +737,10 @@ def test_flat_nightly_installation_runs_scanner_nightly_and_check_cli(tmp_path):
         timeout=60,
     )
     assert first.returncode == 0, first.stderr
-    assert "logs.signature.mcp_start_failure" in first.stdout
+    assert "[FAIL] MCP server failed to start" in first.stdout
+    assert "logs.signature." not in first.stdout
+    assert "{" not in first.stdout and "}" not in first.stdout
+    assert len(first.stdout.splitlines()) <= 8
     assert second.returncode == 0, second.stderr
     assert second.stdout == ""
     assert (state_dir / "snapshot.json").is_file()

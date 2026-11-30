@@ -97,4 +97,4 @@ Include installed version of Hermes, platform/profile, extension identity and ve
 
 ## Response presentation
 
-Use `../emh-triage/references/response-templates.md`. Explain whether the failure is discovery, registration, schema, dispatch, handler or result shaping; do not call an extension healthy based on inventory alone.
+Use `../emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; name the failing extension stage and never infer health from inventory alone.

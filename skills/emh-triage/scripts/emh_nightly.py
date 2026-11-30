@@ -14,12 +14,15 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
 
-from emh_redact import local_host_identifiers, redact
+from emh_check import (
+    _group_count_suffix, _human_action, _human_category, _human_name,
+    _persona_line, _print_console_text, _truncate_words,
+)
 
 
 SCHEMA_VERSION = 1
 MAX_REPORT_BYTES = 2 * 1024 * 1024
-MAX_DIGEST_LINES = 40
+MAX_DIGEST_LINES = 8
 RUNNER_TIMEOUT_SECONDS = 120
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 STATUS_RANK = {"pass": 0, "info": 1, "unknown": 2, "unsupported": 2, "warn": 3, "fail": 4}
@@ -228,54 +231,113 @@ def _compare(
     return new, worsened, resolved, next_snapshot
 
 
-def _private_identifiers() -> List[Tuple[str, str]]:
-    identifiers = []
-    user_home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(Path.home())
-    username = Path(user_home).name
-    if username:
-        identifiers.append((username, "[REDACTED_IDENTIFIER]"))
-    root = _hermes_root()
-    profiles = root / "profiles"
-    try:
-        for entry in profiles.iterdir():
-            if not entry.name.startswith("."):
-                identifiers.append((entry.name, "[REDACTED_PROFILE]"))
-    except OSError:
-        pass
-    return identifiers
+def _group_findings(items: Sequence[Dict[str, object]], *, resolved: bool = False):
+    grouped: Dict[Tuple[str, str], List[Dict[str, object]]] = {}
+    for finding in items:
+        category = "resolved" if resolved else (_human_category(finding) or "warn")
+        key = (str(finding.get("id", "")), category)
+        grouped.setdefault(key, []).append(finding)
+    order = {"fail": 0, "unchecked": 1, "warn": 2, "resolved": 3}
+    return sorted(
+        ((identifier, category, findings) for (identifier, category), findings in grouped.items()),
+        key=lambda group: (order[group[1]], _human_name(group[2][0]).casefold(), group[0]),
+    )
 
 
-def _render_item(label: str, finding: Dict[str, object], private_ids, hosts) -> str:
-    status = str(finding.get("status", "unknown")).upper()
-    identifier = str(finding.get("id", "finding"))
-    title = str(finding.get("title", ""))
-    evidence = redact(finding.get("evidence", ""), private_ids, hosts)
-    evidence = " ".join(str(evidence).split())[:420]
-    profile = finding.get("profile")
-    profile_text = "" if not profile else " (" + str(redact(profile, private_ids, hosts)) + ")"
-    line = "- {} [{}] {}{} — {}".format(label, status, identifier, profile_text, title)
-    if evidence:
-        line += ": " + evidence
-    return line[:1000]
+def _render_group(label: str, findings: Sequence[Dict[str, object]]) -> str:
+    if not findings:
+        return ""
+    finding = findings[0]
+    identifier = str(finding.get("id", ""))
+    name = _human_name(finding)
+    suffix = _group_count_suffix(identifier, findings)
+    if label == "RESOLVED":
+        return _truncate_words("- [OK] {}{} — resolved.".format(name, suffix), 180)
+
+    status = str(finding.get("status", "unknown"))
+    category = _human_category(finding)
+    tag = "FAIL" if category == "fail" else "UNCHECKED" if category == "unchecked" else "WARN"
+    if status == "unknown":
+        name += " could not be confirmed (not confirmed healthy)"
+    elif status == "unsupported":
+        name += " is unavailable (not confirmed healthy)"
+    action = _human_action(finding)
+    return _truncate_words("- [{}] {}{} → {}".format(tag, name, suffix, action), 180)
+
+
+def _render_item(label: str, finding: Dict[str, object], private_ids=None, hosts=None) -> str:
+    # Retain the prior helper signature; compact output never renders evidence or identifiers.
+    return _render_group(label, [finding])
+
+
+def _count_phrase(count: int, singular: str, plural: str) -> str:
+    return "{} {}".format(count, singular if count == 1 else plural)
+
+
+def _event_summary(new, worsened, resolved) -> str:
+    parts = []
+    for label, items in (("new", new), ("worsened", worsened)):
+        failures = sum(1 for item in items if _human_category(item) == "fail")
+        warnings = sum(1 for item in items if _human_category(item) == "warn")
+        unchecked = sum(1 for item in items if _human_category(item) == "unchecked")
+        if failures:
+            parts.append(_count_phrase(failures, label + " issue", label + " issues"))
+        if warnings:
+            parts.append(_count_phrase(warnings, label + " warning", label + " warnings"))
+        if unchecked:
+            parts.append(_count_phrase(unchecked, label + " unchecked change", label + " unchecked changes"))
+    if resolved:
+        parts.append(_count_phrase(len(resolved), "item cleared", "items cleared"))
+    return "EMH Nightly: " + ", ".join(parts)
 
 
 def _digest(new, worsened, resolved) -> str:
-    private_ids = _private_identifiers()
-    hosts = local_host_identifiers()
-    lines = []
-    for heading, label, items in (
-        ("New findings", "NEW", new),
-        ("Worsened findings", "WORSENED", worsened),
-        ("Resolved findings", "RESOLVED", resolved),
-    ):
-        if not items:
-            continue
-        lines.append("## " + heading)
-        for finding in items:
-            lines.append(_render_item(label, finding, private_ids, hosts))
-    if len(lines) > MAX_DIGEST_LINES:
-        lines = lines[:MAX_DIGEST_LINES - 1] + ["- Additional changes omitted to keep this digest bounded."]
-    return "\n".join(lines)
+    active = list(new) + list(worsened)
+    if not active and not resolved:
+        return ""
+    active_groups = _group_findings(active)
+    resolved_groups = _group_findings(resolved, resolved=True)
+    required_groups = [group for group in active_groups if group[1] in ("fail", "unchecked")]
+    warning_groups = [group for group in active_groups if group[1] == "warn"]
+    summary = _truncate_words(_event_summary(new, worsened, resolved), 180)
+    persona = _persona_line(active, len(resolved) if not active else 0)
+
+    def compose(keep_warnings: int, keep_resolved: int) -> List[str]:
+        selected_warnings = warning_groups[:keep_warnings]
+        selected_resolved = resolved_groups[:keep_resolved]
+        selected_active = required_groups + selected_warnings
+        omitted_count = sum(len(group[2]) for group in warning_groups[keep_warnings:])
+        omitted_count += sum(len(group[2]) for group in resolved_groups[keep_resolved:])
+        lines = [summary, persona]
+        if selected_active:
+            lines.append("New/Worsened:")
+            lines.extend(
+                _render_group("NEW/WORSENED", group[2])
+                for group in sorted(selected_active, key=lambda group: (
+                    {"fail": 0, "unchecked": 1, "warn": 2}[group[1]],
+                    _human_name(group[2][0]).casefold(), group[0],
+                ))
+            )
+        if selected_resolved:
+            first_group = selected_resolved[0]
+            first_line = _render_group("RESOLVED", first_group[2])
+            lines.append(first_line.replace("- ", "Resolved: ", 1))
+            lines.extend(_render_group("RESOLVED", group[2]) for group in selected_resolved[1:])
+        if omitted_count:
+            lines.append("- +{} more changes".format(omitted_count))
+        if active_groups:
+            lines.append("Details: run emh_check.py --verbose")
+        return lines
+
+    for keep_warnings in range(len(warning_groups), -1, -1):
+        lines = compose(keep_warnings, len(resolved_groups))
+        if len(lines) <= MAX_DIGEST_LINES:
+            return "\n".join(lines)
+    for keep_resolved in range(len(resolved_groups) - 1, -1, -1):
+        lines = compose(0, keep_resolved)
+        if len(lines) <= MAX_DIGEST_LINES:
+            return "\n".join(lines)
+    return "\n".join(compose(0, 0))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -302,7 +364,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("EMH nightly runner error: " + type(exc).__name__, file=sys.stderr)
         return 1
     if digest:
-        print(digest)
+        _print_console_text(digest)
     return 0
 
 

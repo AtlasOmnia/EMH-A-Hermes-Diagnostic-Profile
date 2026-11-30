@@ -83,6 +83,11 @@ def _load_signatures() -> List[Dict[str, object]]:
         if (not isinstance(source, str) or not source or Path(source).is_absolute()
                 or ".." in Path(source).parts or "\\" in source):
             raise LogScanError("signature registry source must be a relative Hermes source path")
+        plain_action = entry.get("plain_action")
+        if plain_action is not None and (
+                not isinstance(plain_action, str) or not plain_action.strip()
+                or len(plain_action) > 180 or "\n" in plain_action or "\r" in plain_action):
+            raise LogScanError("signature plain actions must be bounded single-line text")
         if entry.get("docs") is not None:
             raise LogScanError("signature docs must be an approved pointer or null")
         fix_plan = entry.get("fix_plan")

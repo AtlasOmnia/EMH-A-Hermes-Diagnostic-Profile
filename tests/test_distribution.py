@@ -52,7 +52,7 @@ def test_manifest_has_required_metadata_and_owned_paths():
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
 
     assert manifest["name"] == "emh"
-    assert manifest["version"] == "0.4.1"
+    assert manifest["version"] == "0.4.2"
     assert manifest["author"] == "Jonathan Rivera"
     assert manifest["license"] == "MIT"
     assert manifest["hermes_requires"] == ">=0.14.0"
@@ -103,7 +103,7 @@ def test_installed_distribution_loader_validates_manifest_and_version_requiremen
 
     assert manifest is not None
     assert manifest.name == "emh"
-    assert manifest.version == "0.4.1"
+    assert manifest.version == "0.4.2"
     assert manifest.hermes_requires == ">=0.14.0"
     assert manifest.distribution_owned == [
         "SOUL.md",
@@ -164,44 +164,54 @@ def test_required_portable_skills_and_references_exist():
         assert path.is_file(), f"required distribution content is missing: {path.relative_to(ROOT)}"
 
 
-def test_shared_response_reference_preserves_concise_order_and_safety_proof():
+def test_shared_response_reference_preserves_compact_template_and_safety_proof():
     reference = (ROOT / RESPONSE_REFERENCE).read_text(encoding="utf-8")
-    headings = [
-        "## What I found",
-        "## What it means",
-        "## Safest next step",
-        "## Permission needed: Yes/No",
-        "## Technical details",
-    ]
-    positions = [reference.index(heading) for heading in headings]
+    fields = ["Diagnosis:", "Why:", "Next step:", "Need your OK?"]
+    positions = [reference.index(field) for field in fields]
     assert positions == sorted(positions)
     for phrase in (
-        "evidence labels",
-        "citations",
-        "commands and exit status",
-        "version/profile scope",
-        "stage classification",
-        "IDs, timestamps, and errors",
-        "uncertainty and falsification",
-        "redacted escalation support data",
-        "never hidden below details",
+        "plain Markdown",
+        "one evidence tag",
+        "commands, versions, falsifier",
+        "redacted support packet",
+        "inline",
+        "risk warning is never hidden",
+        "fix_plan",
+        "requires_approval: true",
         "exact, target-specific, and just-in-time",
         "raw secrets",
         "raw logs",
         "private identifiers",
-        "calm and non-blaming",
-        "corrective quips",
+        "redacted escalation packet",
+        "Observed",
+        "Reproduced",
+        "Confirmed in installed source",
+        "Officially documented",
+        "Known upstream fix",
+        "Hypothesis",
     ):
         assert phrase.lower() in reference.lower()
-    for template in (
-        "Intake",
-        "Check in progress",
-        "Diagnosis found",
-        "More evidence needed",
-        "Approval request",
-        "Escalation/support packet",
+    assert "Ask for details for commands, versions, falsifier, or a redacted support packet." in reference
+    assert "## Technical details" not in reference
+    for old_template in (
+        "### Intake",
+        "### Check in progress",
+        "### Diagnosis found",
+        "### More evidence needed",
+        "### Approval request",
+        "### Escalation/support packet",
     ):
-        assert template in reference
+        assert old_template not in reference
+
+
+def test_six_skills_point_to_the_compact_response_contract():
+    for relative in REQUIRED_SKILLS.values():
+        skill = (ROOT / relative).read_text(encoding="utf-8")
+        response_section = skill.split("## Response presentation", 1)[1].split("\n## ", 1)[0]
+        assert "response-templates.md" in response_section
+        assert "compact plain-Markdown format" in response_section
+        assert "domain workflow, evidence labels, and safety/approval rules" in response_section
+        assert "Technical details" not in response_section
 
 
 def test_soul_makes_concise_presentation_canonical_and_case_structure_internal():
@@ -239,8 +249,8 @@ def test_public_version_and_weekly_changelog_contract():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     manifest = yaml.safe_load((ROOT / "distribution.yaml").read_text(encoding="utf-8"))
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert manifest["version"] == "0.4.1"
-    assert "distribution version: `0.4.1`" in readme.lower()
+    assert manifest["version"] == "0.4.2"
+    assert "distribution version: `0.4.2`" in readme.lower()
     assert "newest entries are public release notes" in changelog.lower()
     assert "weekly" in changelog.lower()
     assert "unreleased" in changelog.lower()
@@ -330,7 +340,7 @@ def test_readme_documents_exact_inventory_and_mixed_version_policy():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     lower = readme.lower()
 
-    assert "distribution version: `0.4.1`" in lower
+    assert "distribution version: `0.4.2`" in lower
     assert all(f"`{name}`" in readme for name in REQUIRED_SKILLS)
     assert "six class-level skills" in lower
     assert "all six use the v0.2 contract at `0.2.0`" in lower

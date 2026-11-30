@@ -87,4 +87,4 @@ Include installed version, platform/backend, source/install method, reproduction
 
 ## Response presentation
 
-Use `../emh-triage/references/response-templates.md`. Keep the first failing stage and safest next step up front; put version evidence and uncertainty in Technical details.
+Use `../emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; lead with the first failing stage and safest next step.

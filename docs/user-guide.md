@@ -14,10 +14,32 @@ EMH starts with safe, read-only investigation. Before changing configuration, in
 
 ## What EMH does for you
 
-- **Checks** — Run `emh check --all-profiles` to check every profile and scan bounded logs for redacted problem patterns.
+- **Checks** — From the repository root, run `python skills/emh-triage/scripts/emh_check.py --all-profiles` to check every profile and scan bounded logs for redacted problem patterns. Default output is compact plain English; add `--verbose` for the full table or `--json` for machine-readable findings.
 - **Watches** — The optional no-agent nightly watch makes no model call, compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings.
 - **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
 - **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
+
+## Read a check
+
+From the repository root, run:
+
+```bash
+python skills/emh-triage/scripts/emh_check.py --all-profiles
+```
+
+The default shows only non-pass findings, groups affected profiles by check, and labels unchecked results as not confirmed healthy. Use `--verbose` for the full per-check table or `--json` for schema-versioned machine output.
+
+```text
+EMH Check — 1 fail, 2 warnings, 1 unchecked (42 passed, 6 profiles)
+Let's stabilize this first.
+FAIL:
+- Provider login rejected → Check API keys with hermes auth list.
+UNCHECKED (not confirmed healthy):
+- Profile roster could not be confirmed → Run hermes profile list.
+WARN:
+- Provider login expiry (2 profiles) → Refresh expiring tokens; check with hermes auth list.
+Details: run again with --verbose | Machine output: --json
+```
 
 ## Install
 

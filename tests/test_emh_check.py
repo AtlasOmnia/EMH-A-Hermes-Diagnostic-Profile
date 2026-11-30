@@ -156,7 +156,8 @@ def test_run_bounded_forces_utf8_python_io_without_mutating_input_env(monkeypatc
     assert supplied_env == original_env
 
 
-def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True):
+def run_check(tmp_path, home, executable, *arguments, network_guard=True, bytecode=True,
+              extra_env=None, encoding=None):
     factory = load_factory()
     guard = factory.write_network_guard(tmp_path / "network-guard") if network_guard else None
     pythonpath = str(guard) if guard else ""
@@ -168,6 +169,8 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": pythonpath,
     }
+    if extra_env:
+        env.update(extra_env)
     if not bytecode:
         env.pop("PYTHONDONTWRITEBYTECODE", None)
     result = subprocess.run(
@@ -176,6 +179,7 @@ def run_check(tmp_path, home, executable, *arguments, network_guard=True, byteco
         env=env,
         capture_output=True,
         text=True,
+        encoding=encoding,
         timeout=45,
         check=False,
     )
@@ -198,7 +202,7 @@ def test_default_json_run_is_standalone_read_only_and_offline(tmp_path):
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["schema_version"] == 1
-    assert report["emh_version"] == "0.4.1"
+    assert report["emh_version"] == "0.4.2"
     assert report["hermes"]["version"] == "0.23.5"
     assert report["mode"] == {"native": False, "network": False}
     assert report["targets"] == ["profile-1", "profile-2"]
@@ -1229,3 +1233,173 @@ def test_gateway_external_mount_finding_uses_allowed_status_on_non_macos(tmp_pat
     assert [item["status"] for item in findings] == ["warn", "unsupported"]
     assert summary["counts"]["warn"] == 1
     assert summary["counts"]["unsupported"] == 1
+
+
+def test_default_human_output_is_compact_private_and_uses_serious_doctor_voice(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    logs = home / "logs"
+    logs.mkdir()
+    sample = "PRIVATE_LOG_SAMPLE_401"
+    (logs / "gateway.log").write_text(
+        "provider returned HTTP 401 Unauthorized " + sample + "\\n", encoding="utf-8"
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(tmp_path, home, executable, "--all-profiles")
+
+    assert result.returncode == 1, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("EMH Check — ")
+    assert len(lines) <= 15
+    assert "Provider login rejected" in result.stdout
+    assert "Let's stabilize this first." in lines or "Priority one: this needs attention." in lines
+    assert sample not in result.stdout
+    assert "{" not in result.stdout and "}" not in result.stdout
+    assert "logs.signature." not in result.stdout
+    assert not any(line.startswith("profile-") for line in lines)
+    assert result.stdout.count("Let's stabilize this first.") + result.stdout.count(
+        "Priority one: this needs attention."
+    ) == 1
+
+
+def test_default_human_output_falls_back_when_console_cannot_encode_arrow(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=("northstar",))
+    logs = home / "logs"
+    logs.mkdir()
+    (logs / "gateway.log").write_text(
+        "provider returned HTTP 401 Unauthorized\\n", encoding="utf-8"
+    )
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default", "northstar"))
+
+    result = run_check(
+        tmp_path, home, executable, "--all-profiles",
+        extra_env={"PYTHONIOENCODING": "cp1252"}, encoding="cp1252",
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "Provider login rejected -> Check API keys with hermes auth list." in result.stdout
+    assert "UnicodeEncodeError" not in result.stderr
+
+
+def test_human_renderer_bounds_typical_and_all_pass_outputs_without_leaks():
+    module = load_check()
+    profiles = ["profile-{}".format(index) for index in range(1, 26)]
+    findings = [{
+        "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+        "severity": "high", "title": "Provider authentication rejected",
+        "evidence": '{"count":1,"samples":["RAW_LOG_SAMPLE"]}',
+    }]
+    findings.extend({
+        "id": check_id, "profile": profile, "status": "warn", "severity": "medium",
+        "title": title, "evidence": "synthetic evidence",
+    } for check_id, title, profile in (
+        ("auth.expiry", "Provider login expiry", profiles[0]),
+        ("auth.expiry", "Provider login expiry", profiles[1]),
+        ("auth.expiry", "Provider login expiry", profiles[2]),
+        ("cron.job_health", "Scheduled job health", profiles[3]),
+        ("cron.job_health", "Scheduled job health", profiles[4]),
+        ("skills.link_farm", "Shared skill links", profiles[5]),
+        ("skills.link_farm", "Shared skill links", profiles[6]),
+        ("gateway.external_volume_paths", "Gateway external paths", profiles[7]),
+    ))
+    findings.extend({
+        "id": check_id, "profile": None, "status": "unknown", "severity": "medium",
+        "title": title, "evidence": '{"reason":"not verified"}',
+    } for check_id, title in (
+        ("profiles.inventory", "Profile inventory"),
+        ("logs.scan", "Hermes log scan"),
+    ))
+    report = {
+        "emh_version": "0.4.2", "targets": profiles, "mode": {"native": False},
+        "findings": findings,
+        "summary": {"counts": {"pass": 172, "warn": 8, "fail": 1, "unsupported": 0, "unknown": 2}},
+    }
+
+    rendered = module._render_human(report)
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 15
+    assert "UNCHECKED (not confirmed healthy):" in rendered
+    assert "Provider login rejected" in rendered
+    assert "RAW_LOG_SAMPLE" not in rendered
+    assert "{" not in rendered and "}" not in rendered
+    assert "profiles." not in rendered and "logs.signature." not in rendered
+    assert not any(line.startswith("- Profile inventory healthy") for line in lines)
+    assert sum(line in {"Let's stabilize this first.", "Priority one: this needs attention."}
+               for line in lines) == 1
+
+    healthy = {
+        "emh_version": "0.4.2", "targets": profiles[:1], "mode": {"native": False},
+        "findings": [],
+        "summary": {"counts": {"pass": 4, "warn": 0, "fail": 0, "unsupported": 0, "unknown": 0}},
+    }
+    healthy_lines = module._render_human(healthy).splitlines()
+    assert len(healthy_lines) <= 3
+    assert sum(line in {
+        "All vitals normal. I'll be in sickbay if you invent a new crisis.",
+        "Nothing broken. Almost disappointing.",
+        "Minor flare-up, nothing fatal.",
+    } for line in healthy_lines) == 1
+
+
+def test_compact_output_keeps_fail_and_unchecked_and_counts_trimmed_warnings():
+    module = load_check()
+    findings = [
+        {
+            "id": "logs.signature.provider_auth_401", "profile": None, "status": "fail",
+            "severity": "high", "title": "Provider login rejected", "evidence": "private",
+        },
+        {
+            "id": "logs.signature.model_not_found", "profile": None, "status": "fail",
+            "severity": "high", "title": "Provider model not found", "evidence": "private",
+        },
+        {
+            "id": "profiles.inventory", "profile": None, "status": "unknown",
+            "severity": "medium", "title": "Profile inventory", "evidence": "private",
+        },
+        {
+            "id": "logs.scan", "profile": None, "status": "unknown",
+            "severity": "medium", "title": "Hermes log scan", "evidence": "private",
+        },
+    ]
+    findings.extend({
+        "id": "logs.signature.warning_{}".format(index), "profile": None, "status": "warn",
+        "severity": "medium", "title": "Warning {}".format(index), "evidence": "private",
+        "plain_action": "Review this warning.",
+    } for index in range(8))
+    report = {
+        "emh_version": "0.4.2", "targets": ["profile-1"], "mode": {"native": False},
+        "findings": findings,
+        "summary": {"counts": {"pass": 172, "warn": 8, "fail": 2, "unsupported": 0, "unknown": 2}},
+    }
+
+    rendered = module._render_human(report)
+    lines = rendered.splitlines()
+
+    assert len(lines) <= 15
+    assert "Provider login rejected" in rendered
+    assert "Provider model not found" in rendered
+    assert "Profile roster could not be confirmed" in rendered
+    assert "Log scan coverage could not be confirmed" in rendered
+    assert lines.index("FAIL:") < lines.index("UNCHECKED (not confirmed healthy):") < lines.index("WARN:")
+    assert sum(line.startswith("- Warning ") for line in lines) == 4
+    assert "- +4 more warnings (use --verbose)" in lines
+    assert lines[-1] == "Details: run again with --verbose | Machine output: --json"
+
+
+def test_verbose_keeps_the_legacy_table_and_json_schema(tmp_path):
+    factory = load_factory()
+    home = factory.build_home(tmp_path / "home", profile_names=())
+    executable = factory.write_fake_hermes(tmp_path / "bin", names=("default",))
+
+    json_result = run_check(tmp_path, home, executable, "--json")
+    verbose_result = run_check(tmp_path, home, executable, "--verbose")
+
+    assert json_result.returncode == 0, json_result.stderr
+    assert verbose_result.returncode == 0, verbose_result.stderr
+    report = json.loads(json_result.stdout)
+    assert set(report) == {"schema_version", "emh_version", "hermes", "targets", "mode", "findings", "summary"}
+    assert verbose_result.stdout == load_check()._render_table(report) + "\n"
+    assert "PROFILE     CHECK                     STATUS       EVIDENCE" in verbose_result.stdout

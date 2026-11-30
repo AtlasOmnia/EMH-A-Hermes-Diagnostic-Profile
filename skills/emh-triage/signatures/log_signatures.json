@@ -10,7 +10,8 @@
       "explanation": "A provider rejected the configured credential or authentication context.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/api_error_summary.py"
+      "source": "agent/api_error_summary.py",
+      "plain_action": "Check API keys with hermes auth list."
     },
     {
       "id": "provider_forbidden_403",
@@ -21,7 +22,8 @@
       "explanation": "The provider understood the request but denied access to the account, resource, or workspace.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/api_error_summary.py"
+      "source": "agent/api_error_summary.py",
+      "plain_action": "Confirm the account or workspace can access this resource."
     },
     {
       "id": "web_fetch_forbidden",
@@ -32,7 +34,8 @@
       "explanation": "The target site refused the request; this is not a Hermes or provider problem.",
       "fix_plan": null,
       "docs": null,
-      "source": "plugins/web/_common.py"
+      "source": "plugins/web/_common.py",
+      "plain_action": "A website refused the fetch; nothing to fix in Hermes."
     },
     {
       "id": "provider_rate_limit_429",
@@ -43,7 +46,8 @@
       "explanation": "The provider is throttling requests; the limit may be per model, credential, or time window.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/turn_recovery.py"
+      "source": "agent/turn_recovery.py",
+      "plain_action": "Wait for the provider's rate-limit window to reset before retrying."
     },
     {
       "id": "provider_quota_exhausted",
@@ -54,7 +58,8 @@
       "explanation": "The provider reports an exhausted quota, balance, or plan allowance rather than a transient transport failure.",
       "fix_plan": null,
       "docs": null,
-      "source": "cron/quota_hold.py"
+      "source": "cron/quota_hold.py",
+      "plain_action": "Check provider usage and billing limits before retrying."
     },
     {
       "id": "model_not_found",
@@ -65,7 +70,8 @@
       "explanation": "The configured model name or provider route is unavailable to the selected account.",
       "fix_plan": null,
       "docs": null,
-      "source": "providers/base.py"
+      "source": "providers/base.py",
+      "plain_action": "Check the model name in your profile config (hermes model)."
     },
     {
       "id": "context_length_exceeded",
@@ -76,7 +82,8 @@
       "explanation": "The request exceeded a model or provider input limit; the exact limit can vary by model and route.",
       "fix_plan": null,
       "docs": null,
-      "source": "gateway/run_turn_hygiene.py"
+      "source": "gateway/run_turn_hygiene.py",
+      "plain_action": "Shorten the request or choose a model with a larger context window."
     },
     {
       "id": "provider_timeout",
@@ -87,7 +94,8 @@
       "explanation": "The provider connection or response exceeded its configured time budget.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/timeout_error_summary.py"
+      "source": "agent/timeout_error_summary.py",
+      "plain_action": "Usually a slow network or busy provider; check provider status if it keeps happening."
     },
     {
       "id": "tool_timeout",
@@ -98,7 +106,8 @@
       "explanation": "A tool invocation exceeded its execution budget; this may be a slow tool or an unreachable dependency.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/agent_init.py"
+      "source": "agent/agent_init.py",
+      "plain_action": "Check whether the tool or its dependency is still responding."
     },
     {
       "id": "delegation_failure",
@@ -109,7 +118,8 @@
       "explanation": "A delegated task failed to complete; inspect its bounded error and available delegation capacity.",
       "fix_plan": null,
       "docs": null,
-      "source": "plugins/delegation/default/__init__.py"
+      "source": "plugins/delegation/default/__init__.py",
+      "plain_action": "Review the delegated task and available agent capacity before retrying."
     },
     {
       "id": "mcp_start_failure",
@@ -120,7 +130,8 @@
       "explanation": "An MCP child process or connection did not reach a usable startup state.",
       "fix_plan": null,
       "docs": null,
-      "source": "tools/mcp_tool_discovery.py"
+      "source": "tools/mcp_tool_discovery.py",
+      "plain_action": "Check the configured MCP server command and its startup requirements."
     },
     {
       "id": "mcp_connection_closed",
@@ -131,7 +142,8 @@
       "explanation": "The MCP transport closed before the server call completed; child stderr may contain the specific cause.",
       "fix_plan": null,
       "docs": null,
-      "source": "tools/mcp_tool_transport.py"
+      "source": "tools/mcp_tool_transport.py",
+      "plain_action": "Check the MCP server logs and connection stability."
     },
     {
       "id": "plugin_import_error",
@@ -142,7 +154,8 @@
       "explanation": "A plugin module could not be imported or initialized in its host process.",
       "fix_plan": null,
       "docs": null,
-      "source": "plugins/plugin_loader.py"
+      "source": "plugins/plugin_loader.py",
+      "plain_action": "Check that the plugin is installed and compatible with this Hermes version."
     },
     {
       "id": "provider_plugin_refused",
@@ -153,7 +166,8 @@
       "explanation": "Hermes declined to load a provider plugin, often because validation or trust checks failed.",
       "fix_plan": null,
       "docs": null,
-      "source": "providers/__init__.py"
+      "source": "providers/__init__.py",
+      "plain_action": "Review the provider plugin's validation or trust warning before enabling it."
     },
     {
       "id": "skill_load_failure",
@@ -164,7 +178,8 @@
       "explanation": "A skill file failed parsing or loading; unrelated skills may still load successfully.",
       "fix_plan": null,
       "docs": null,
-      "source": "agent/prompt_builder.py"
+      "source": "agent/prompt_builder.py",
+      "plain_action": "Check the skill file's YAML syntax and required files."
     },
     {
       "id": "cron_delivery_failure",
@@ -175,7 +190,8 @@
       "explanation": "A scheduled run could not deliver its result to the configured target.",
       "fix_plan": null,
       "docs": null,
-      "source": "cron/scheduler_delivery.py"
+      "source": "cron/scheduler_delivery.py",
+      "plain_action": "Review the scheduled job's delivery target and channel settings."
     },
     {
       "id": "cron_run_failure",
@@ -186,7 +202,8 @@
       "explanation": "A scheduled job execution did not complete successfully; distinguish agent/provider failures from script failures.",
       "fix_plan": null,
       "docs": null,
-      "source": "cron/scheduler.py"
+      "source": "cron/scheduler.py",
+      "plain_action": "Inspect with hermes cron doctor."
     },
     {
       "id": "gateway_telegram_auth",
@@ -197,7 +214,8 @@
       "explanation": "The Telegram gateway rejected its bot credential or authentication request.",
       "fix_plan": null,
       "docs": null,
-      "source": "plugins/platforms/telegram/adapter.py"
+      "source": "plugins/platforms/telegram/adapter.py",
+      "plain_action": "Recheck Telegram bot configuration; never paste the bot token into logs."
     },
     {
       "id": "gateway_discord_auth",
@@ -208,7 +226,8 @@
       "explanation": "The Discord gateway rejected its bot credential or authentication request.",
       "fix_plan": null,
       "docs": null,
-      "source": "plugins/platforms/discord/adapter.py"
+      "source": "plugins/platforms/discord/adapter.py",
+      "plain_action": "Recheck Discord bot configuration; never paste the bot token into logs."
     },
     {
       "id": "sqlite_locked",
@@ -219,7 +238,8 @@
       "explanation": "SQLite could not complete an operation because a database or table remained busy or locked.",
       "fix_plan": null,
       "docs": null,
-      "source": "persistence/sqlite/_state/errors.py"
+      "source": "persistence/sqlite/_state/errors.py",
+      "plain_action": "Check whether another Hermes process is using the database; do not delete lock files."
     },
     {
       "id": "sqlite_io_error",
@@ -230,7 +250,8 @@
       "explanation": "SQLite reported storage I/O failure or structural corruption; preserve the database and WAL bundle before any recovery action.",
       "fix_plan": null,
       "docs": null,
-      "source": "persistence/sqlite/_state/errors.py"
+      "source": "persistence/sqlite/_state/errors.py",
+      "plain_action": "Preserve the database and WAL before recovery."
     },
     {
       "id": "filesystem_permission_tcc",
@@ -241,7 +262,8 @@
       "explanation": "The operating system denied a file or process operation; on macOS this may reflect privacy controls, but the signature alone does not prove TCC is the cause.",
       "fix_plan": null,
       "docs": null,
-      "source": "hermes_logging.py"
+      "source": "hermes_logging.py",
+      "plain_action": "If macOS privacy controls blocked access, grant Full Disk Access or move files to internal storage."
     },
     {
       "id": "compression_failure",
@@ -252,7 +274,8 @@
       "explanation": "Context compression or compaction failed; preserve the session and inspect the relevant compressor error before retrying.",
       "fix_plan": null,
       "docs": null,
-      "source": "gateway/session_mutation_compress.py"
+      "source": "gateway/session_mutation_compress.py",
+      "plain_action": "Preserve the session and inspect the compressor error before retrying."
     }
   ]
 }

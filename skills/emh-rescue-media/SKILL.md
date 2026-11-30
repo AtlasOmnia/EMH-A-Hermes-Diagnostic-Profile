@@ -89,4 +89,4 @@ Include installed version of Hermes (or unavailable), platform/backend, exact re
 
 ## Response presentation
 
-Use `../emh-triage/references/response-templates.md`. State the first failed step and the safest next action; keep proof and sensitive detail out of the concise answer.
+Use `../emh-triage/references/response-templates.md` for the compact plain-Markdown format. Preserve the domain workflow, evidence labels, and safety/approval rules; state the first failed step and put risks inline.

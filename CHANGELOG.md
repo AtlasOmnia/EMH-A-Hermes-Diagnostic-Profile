@@ -2,6 +2,14 @@
 
 These are the public weekly release notes for EMH. The newest entries are public release notes for the current candidate. New work is collected under `Unreleased`; at the weekly cut, move completed entries into the next dated version heading. This history is preserved, and a release-note entry does not itself publish, install, or activate anything.
 
+## 0.4.2 — 2026-11-29
+
+### Changed
+
+- Shortened default check and nightly output to grouped plain-English findings while keeping EMH's voice; fail/critical results use a serious line.
+- Added `--verbose` to restore the full check table; schema-versioned `--json` remains unchanged.
+- Replaced the mandatory detailed chat layouts with a compact response template and on-request detail/support packet.
+
 ## 0.4.1 — 2026-11-29
 
 ### Fixed
