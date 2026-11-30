@@ -1,6 +1,6 @@
 # EMH — A Hermes Diagnostic Profile
 
-**A read-only-first diagnostic profile that checks, watches, learns, and helps rescue Hermes Agent.**
+**A read-only-first diagnostic profile that checks, answers, watches, learns, and helps rescue Hermes Agent.**
 
 > Part of the AtlasOmnia Hermes Agent toolset → [hermesagenttools.com/hermes-agent/](https://hermesagenttools.com/hermes-agent/)
 
@@ -15,6 +15,7 @@ Distribution version: `0.5.0`.
 ## What EMH does
 
 - **Checks** — From the repository root, run `python skills/emh-triage/scripts/emh_check.py --all-profiles` to check every profile and scan bounded logs for redacted problem patterns. Default output is compact plain English; add `--verbose` for the full table or `--json` for machine-readable findings.
+- **Answers** — Ask EMH an everyday question (setup, memory, providers, Telegram/Discord, cron, plugins, MCP). It checks its common-questions guide first, gives a short plain answer, names the check that confirms it, and suggests the next safe step.
 - **Watches** — The optional no-agent nightly watch compares findings with its last snapshot, stays silent when healthy, and shows new, worse, or resolved findings without a model call.
 - **Learns** — Community help threads are collected weekly, candidate fixes are checked by an agent, and a human reviews them before they become EMH knowledge.
 - **Rescues** — An optional rescue USB runs a break-glass collector, compares the current baseline with a saved one, and supports the narrowest approved repair.
@@ -151,11 +152,11 @@ Official documentation is authoritative: https://hermes-agent.nousresearch.com/d
 
 ### Skill inventory and version policy
 
-The distribution contains exactly six class-level skills. All six use the v0.2 contract at `0.2.0`. The six entrypoints interpret EMH and native Hermes evidence, route to the narrowest relevant domain reference, and avoid re-describing doctor-owned checks.
+The distribution contains exactly six class-level skills. All six use the v0.2 contract at `0.2.0`. The six entrypoints interpret EMH and native Hermes evidence, route to the narrowest relevant domain reference, and avoid re-describing doctor-owned checks. Five of them carry a `references/common-questions.md` guide with plain answers to frequent questions in their area.
 
 | Skill | Version | Scope |
 | --- | --- | --- |
-| `emh-triage` | `0.2.0` | Entry: interpret `emh check` JSON and native doctor evidence, label confidence, choose a safe route, and request consent |
+| `emh-triage` | `0.2.0` | Entry: interpret `emh check` JSON and native doctor evidence, route common questions to the owning skill, label confidence, choose a safe route, and request consent |
 | `emh-runtime` | `0.2.0` | Provider/model/auth, memory/context, interface, environment, delegation, and Kanban edge cases |
 | `emh-gateway` | `0.2.0` | Gateway, adapters, profile-scoped cron/delivery, TCC, and external-volume traps |
 | `emh-extensions` | `0.2.0` | Skills, backend/Desktop plugins, MCP and tool-call dispatch/approval boundaries |
